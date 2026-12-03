@@ -699,6 +699,7 @@ static HRESULT make_scratch(ID3D11Device *device, UINT width, UINT height) {
     if (g_scratch && device == g_device && width == g_width && height == g_height)
         return S_OK;
     drop(g_scratch_srv); drop(g_scratch_rtv); drop(g_scratch);
+    g_width = g_height = 0;
     UINT support = 0;
     HRESULT hr = device->CheckFormatSupport(DXGI_FORMAT_B5G6R5_UNORM, &support);
     if (FAILED(hr) || (support & (D3D11_FORMAT_SUPPORT_RENDER_TARGET |
@@ -714,21 +715,23 @@ static HRESULT make_scratch(ID3D11Device *device, UINT width, UINT height) {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    hr = device->CreateTexture2D(&td, nullptr, &g_scratch);
-    if (FAILED(hr)) return hr;
-    hr = device->CreateRenderTargetView(g_scratch, nullptr, &g_scratch_rtv);
-    if (FAILED(hr)) return hr;
-    hr = device->CreateShaderResourceView(g_scratch, nullptr, &g_scratch_srv);
-    if (SUCCEEDED(hr)) {
-        if (g_device != device) {
-            drop(g_device);
-            device->AddRef();
-            g_device = device;
-        }
-        g_width = width;
-        g_height = height;
+    ID3D11Texture2D *scratch = nullptr;
+    ID3D11RenderTargetView *rtv = nullptr;
+    ID3D11ShaderResourceView *srv = nullptr;
+    hr = device->CreateTexture2D(&td, nullptr, &scratch);
+    if (SUCCEEDED(hr)) hr = device->CreateRenderTargetView(scratch, nullptr, &rtv);
+    if (SUCCEEDED(hr)) hr = device->CreateShaderResourceView(scratch, nullptr, &srv);
+    if (FAILED(hr)) {
+        drop(srv); drop(rtv); drop(scratch);
+        return hr;
     }
-    return hr;
+    /* The cached dimensions and all three resources describe one complete target. */
+    g_scratch = scratch;
+    g_scratch_rtv = rtv;
+    g_scratch_srv = srv;
+    g_width = width;
+    g_height = height;
+    return S_OK;
 }
 
 static HRESULT blit(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *src,
@@ -760,12 +763,6 @@ static HRESULT blit(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *src,
 extern "C" __declspec(dllexport) int MtwBeginDust(ID3D11Device *device,
         ID3D11DeviceContext *ctx, ID3D11RenderTargetView *original) {
     if (!device || !ctx || !original || g_original_rtv) return E_INVALIDARG;
-    if (g_device && g_device != device) {
-        drop(g_scratch_srv); drop(g_scratch_rtv); drop(g_scratch);
-        drop(g_vs); drop(g_ps); drop(g_blend); drop(g_depth); drop(g_raster);
-        drop(g_device);
-        g_width = g_height = 0;
-    }
     ID3D11Resource *resource = nullptr;
     ID3D11Texture2D *texture = nullptr;
     original->GetResource(&resource);
@@ -778,6 +775,15 @@ extern "C" __declspec(dllexport) int MtwBeginDust(ID3D11Device *device,
     last_target_format = static_cast<LONG>(td.Format);
     hr = td.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS && td.SampleDesc.Count == 1
          ? S_OK : E_INVALIDARG;
+    if (SUCCEEDED(hr) && g_device != device) {
+        /* The blit shaders need an owner even if scratch creation fails. */
+        drop(g_scratch_srv); drop(g_scratch_rtv); drop(g_scratch);
+        drop(g_vs); drop(g_ps); drop(g_blend); drop(g_depth); drop(g_raster);
+        drop(g_device);
+        g_width = g_height = 0;
+        device->AddRef();
+        g_device = device;
+    }
     if (SUCCEEDED(hr)) hr = make_shaders(device);
     if (SUCCEEDED(hr)) hr = make_scratch(device, td.Width, td.Height);
     ID3D11ShaderResourceView *source = nullptr;
@@ -980,6 +986,53 @@ static double submitted_dust_area(const void *vertices, UINT vertex_count) {
 }
 
 #ifdef MTW_DUST_DEFERRED_TAIL
+static bool readable_queue_memory(uintptr_t address, size_t size) {
+    MEMORY_BASIC_INFORMATION region = {};
+    if (!address || !VirtualQuery(reinterpret_cast<const void *>(address),
+                                  &region, sizeof(region)) ||
+        region.State != MEM_COMMIT || (region.Protect & PAGE_GUARD) ||
+        !(region.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                            PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                            PAGE_EXECUTE_WRITECOPY)))
+        return false;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(region.BaseAddress);
+    return address >= start && size <= region.RegionSize &&
+           address - start <= region.RegionSize - size;
+}
+
+// Only the hash-verified dgVoodoo 2.87.5 backend can install this bridge.
+// Verify the actual EVENT and D3D11 renderer objects before reading the
+// CPU-side immediate vertex and index counts. Issue can return S_OK even
+// when its drain retains geometry after a failed backend buffer map.
+static bool read_event_queue(IDirect3DDevice9 *device, IDirect3DQuery9 *query,
+                             DWORD &vertices, DWORD &indices) {
+    const uintptr_t backend = reinterpret_cast<uintptr_t>(
+        GetModuleHandleW(L"dgVoodoo_D3D9.dll"));
+    const uintptr_t event = reinterpret_cast<uintptr_t>(query);
+    if (!backend || !readable_queue_memory(event, 0x14u))
+        return false;
+    uintptr_t table = 0, owner = 0;
+    CopyMemory(&table, reinterpret_cast<const void *>(event), sizeof(table));
+    CopyMemory(&owner, reinterpret_cast<const void *>(event + 0x10u), sizeof(owner));
+    if (table != backend + 0xD703Cu ||
+        owner + 0x66B4u != reinterpret_cast<uintptr_t>(device) ||
+        !readable_queue_memory(owner + 0x14u, sizeof(uintptr_t)))
+        return false;
+    uintptr_t renderer = 0;
+    CopyMemory(&renderer, reinterpret_cast<const void *>(owner + 0x14u),
+               sizeof(renderer));
+    if (!readable_queue_memory(renderer, 0x70u))
+        return false;
+    CopyMemory(&table, reinterpret_cast<const void *>(renderer), sizeof(table));
+    if (table != backend + 0xD52E4u)
+        return false;
+    CopyMemory(&vertices, reinterpret_cast<const void *>(renderer + 0x54u),
+               sizeof(vertices));
+    CopyMemory(&indices, reinterpret_cast<const void *>(renderer + 0x6Cu),
+               sizeof(indices));
+    return true;
+}
+
 static void clear_dust_scope() {
     drop(dust_texture_srv);
     drop(dust_pixel_shader);
@@ -1269,7 +1322,12 @@ static HRESULT STDMETHODCALLTYPE dust_draw_up(IDirect3DDevice9 *device,
                                primitive_count, vertices, index_format, stride,
                                reinterpret_cast<uintptr_t>(_ReturnAddress()))
         : MTW_DUST_NONE;
-    const bool selected = phase != MTW_DUST_NONE;
+    bool selected = phase != MTW_DUST_NONE;
+#ifdef MTW_DUST_DEFERRED_TAIL
+    IDirect3DQuery9 *cold_boundary = nullptr;
+    ID3D11DeviceContext *const boundary_context = backend_context;
+    DWORD queued_vertices = 0, queued_indices = 0;
+#endif
     if (selected) {
         repair_dust_atlas_alpha(device);
 #ifdef MTW_DIAGNOSTIC_DUST_STATES
@@ -1281,14 +1339,43 @@ static HRESULT STDMETHODCALLTYPE dust_draw_up(IDirect3DDevice9 *device,
             device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
         }
 #endif
-        // Keep the native-step estimator's original work categories. The
-        // gray phase is a graphics repair; its particles already matched the
-        // native reference before this bridge selection was extended.
+        // Keep the work categories used by the native-step calibration.
+        // Gray-only batches contribute to the non-dust term.
         if (mtw_dust_counts_as_reference_work(phase)) {
             frame_dust_primitives += primitive_count;
             frame_dust_vertices += vertex_count;
             frame_dust_area_pixels += submitted_dust_area(vertices, vertex_count);
         }
+#ifdef MTW_DUST_DEFERRED_TAIL
+        // The verified dgVoodoo D3D11 backend submits queued draws on EVENT
+        // End. Submit earlier work before opening the first dust scope.
+        if (!known_dust_srv || !known_dust_shader) {
+            HRESULT boundary_hr = device->CreateQuery(D3DQUERYTYPE_EVENT,
+                                                       &cold_boundary);
+            if (SUCCEEDED(boundary_hr) && cold_boundary &&
+                read_event_queue(device, cold_boundary, queued_vertices,
+                                 queued_indices)) {
+                boundary_hr = cold_boundary->Issue(D3DISSUE_END);
+                if (FAILED(boundary_hr) || device != game_device ||
+                    backend_context != boundary_context || !bridge_enabled ||
+                    dust_pending || dust_tail_pending ||
+                    !read_event_queue(device, cold_boundary, queued_vertices,
+                                      queued_indices) ||
+                    queued_vertices || queued_indices) {
+                    // Earlier geometry may still be queued. Pass this draw
+                    // through with no scratch scope and retry on a later draw.
+                    selected = false;
+                    last_error = FAILED(boundary_hr) ? boundary_hr : E_UNEXPECTED;
+                    drop(cold_boundary);
+                }
+            } else {
+                if (FAILED(boundary_hr)) last_error = boundary_hr;
+                drop(cold_boundary);
+            }
+        }
+#endif
+    }
+    if (selected) {
         dust_thread = GetCurrentThreadId();
         dust_pending = true;
 #ifdef MTW_DUST_DEFERRED_TAIL
@@ -1304,6 +1391,19 @@ static HRESULT STDMETHODCALLTYPE dust_draw_up(IDirect3DDevice9 *device,
                                   vertices, stride);
     if (selected) {
 #ifdef MTW_DUST_DEFERRED_TAIL
+        if (cold_boundary && SUCCEEDED(hr) && device == game_device &&
+            backend_context == boundary_context && dust_pending &&
+            !dust_active && !dust_call_returned && dust_indices_remaining &&
+            GetCurrentThreadId() == dust_thread &&
+            d3d11_pending_calls == pending_calls_at_selection &&
+            read_event_queue(device, cold_boundary, queued_vertices,
+                             queued_indices) &&
+            queued_vertices && queued_indices == dust_indices_remaining) {
+            // Submit the wholly deferred draw while the game packet still
+            // owns the scope. The normal indexed hook learns its signature.
+            const HRESULT boundary_hr = cold_boundary->Issue(D3DISSUE_END);
+            if (FAILED(boundary_hr)) last_error = boundary_hr;
+        }
         if (dust_pending && dust_indices_remaining) {
             if (!dust_active && d3d11_pending_calls != pending_calls_at_selection) {
                 InterlockedIncrement(&failed_draws);
@@ -1340,6 +1440,9 @@ static HRESULT STDMETHODCALLTYPE dust_draw_up(IDirect3DDevice9 *device,
         publish_status();
 #endif
     }
+#ifdef MTW_DUST_DEFERRED_TAIL
+    drop(cold_boundary);
+#endif
     return hr;
 }
 

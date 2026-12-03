@@ -449,9 +449,58 @@ def test_c_genuine_saved_cpp_journals_and_receipts(state_exe,tmp_path):
     result=invoke(state_exe,["--receipt",game,path,"originals"]);assert result.returncode==0,result.stdout
     assert result.stdout==original and path.read_bytes()==original
 
+
+@pytest.mark.parametrize("credits,digest,length", [
+    (False, "07EEA34FEC1B5262AED095163C8687592308DE3A88F0567092158984DEC88E6A", 256512),
+    (True, "63AFCC8EA796D81CDE3B7FC07FECC25683DF7948DBD447F5C163B12C331C5F22", 259072),
+    (False, "5EDEBE12FDF9373D78F7D295B3F7BB9F4A3D3B26FF42EBB5543563450B47E2E5", 257024),
+    (True, "F7D16094DEC70C56783882A8E3BB43F9932DDE6498BE024455E19C3CD1104E4F", 259072),
+    (False, "C912FD2C48DAC083BD1E1585D17A4E0861C11D6EBF06B89B871703494667B912", 257536),
+    (True, "11693AD40D917AD68585DA449033D940D2DA904DCF42D2B9848A68E38B6D8292", 259072),
+    (False, "D5AFB0BD95702632E96ECA8A9EA3B21EB9DE5C4172B1818CAE976CA68CC941EB", 257536),
+    (True, "9519016550088A6BCFF3EBAEE1AB5FA58E80A795BE30F8EF06FA5BF2409C792A", 259584),
+    (False, "46A579781D513541F406114D8DE9771B04963931237598900F8885D1A5883F8F", 258048),
+    (True, "75F5A0720A33E3B9DDC1E59A08EBB91F7C56D2354945FE1D61491B42B113AD11", 259584),
+])
+def test_c_v8_previous_gray_smoke_receipt_requires_exact_options_and_size(
+        state_exe, tmp_path, receipt_fixture, credits, digest, length):
+    game, receipt, _ = receipt_fixture
+    receipt.update(schema="unofficial-medieval-total-war-patch-install-v8",
+                   terrain_fix_enabled=True, scroll_fix_enabled=False, sprite_fix_enabled=False,
+                   sprite_delivery="direct-exe", fast_moves_fix_enabled=False, tutorial_fix_enabled=False,
+                   parchment_fix_enabled=False, economy_fix_enabled=False, key_fix_enabled=False,
+                   name_fix_enabled=False, marriage_title_fix_enabled=False, zoom_fix_enabled=False,
+                   battle_icon_fix_enabled=True, credits_flash_fix_enabled=credits)
+    for name in ("Medieval_TW.exe", "Loc/Eng/CHANGES.TXT", "campmap/names/DEFAULT_HEROES.TXT",
+                 "Loc/Eng/NAMES.TXT", "Loc/Eng/DEFAULT_REGION_SPECIFIC.TXT"):
+        identity, size = (EXE_HASH, 5140480) if name == "Medieval_TW.exe" else ("D"*64, 100)
+        receipt["files"][name] = {
+            "existed": True, "original_sha256": identity, "original_length": size,
+            "snapshot_relative": "originals/" + name.split("/")[-1],
+            "installed_sha256": identity, "installed_length": size,
+            "sidecar_relative": None, "sidecar_created": False,
+        }
+    proxy = receipt["files"]["D3D9.dll"]
+    proxy.update(installed_sha256=digest, installed_length=length)
+    path = tmp_path / "previous-gray-smoke.json"
+    for size, icon, selected_credits, accepted in (
+        (length, True, credits, True),
+        (length + 1, True, credits, False),
+        (length, False, credits, False),
+        (length, True, not credits, False),
+    ):
+        proxy["installed_length"] = size
+        receipt.update(battle_icon_fix_enabled=icon, credits_flash_fix_enabled=selected_credits)
+        path.write_bytes(canonical(seal(receipt)))
+        result = invoke(state_exe, ["--receipt", game, path])
+        assert result.returncode == (0 if accepted else 2), result.stdout
+        if not accepted:
+            assert b"receipt_invalid" in result.stdout
+
+
 def test_c_migration_classification_and_wire_file_identity(state_exe):
     result=invoke(state_exe,["--migration-suite"]);assert result.returncode==0,result.stdout
-    assert b"RESULT passed=150 failed=0" in result.stdout
+    assert b"RESULT passed=438 failed=0" in result.stdout
 
 def test_c_receipt_draft_repair_preserves_guid_baseline_and_member_order(state_exe,tmp_path,receipt_fixture):
     game,receipt,_=receipt_fixture;path=tmp_path/"receipt.json";path.write_bytes(canonical(receipt))

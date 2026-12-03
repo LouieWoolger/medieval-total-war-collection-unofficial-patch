@@ -1,7 +1,7 @@
 {
   "schema": "unofficial-medieval-total-war-patch-payload-v1",
   "component": "Credits Flash Fix",
-  "runtime_identity": "R293-credits-key-text-scroll-sprite-off-zoom",
+  "runtime_identity": "R299-dust-renderer-scroll-sprite-off-zoom-credits",
   "dgvoodoo_version": "2.87.5",
   "target_executable": {
     "name": "Medieval_TW.exe",
@@ -9,9 +9,9 @@
   },
   "files": {
     "D3D9.dll": {
-      "length": 277504,
-      "sha256": "1C4C5126C02B25D7285FF4417202F1E114ECB4C38500E025895A239AA2E39498",
-      "provenance": "Source-built PE32 D3D9 proxy with an exact supported executable SHA-256 and length guard; the Credits illustration sequencing repair is enabled only when selected."
+      "length": 279552,
+      "sha256": "FC903F2EC120A580A02537FACA2BFF9F554021490594FECA4E3E1F29BE2A6833",
+      "provenance": "Source-built PE32 D3D9 proxy with verified game identity, native-rate gray smoke, and the existing dust rendering corrections. FastVideoMemoryAccess remains enabled."
     },
     "dgVoodoo_D3D9.dll": {
       "length": 482304,

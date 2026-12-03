@@ -377,7 +377,7 @@ int wmain(int argc, wchar_t **argv) {
         check(medieval_old_patch(medieval_known_d3d9_mode(MEDIEVAL_R292_TERRAIN_ICON_HASH)),
               "previous Credits-off proxy remains an upgrade source");
         check(!strcmp(medieval_known_d3d9_mode(mtw_runtime_proxy_variants[0].sha256),
-                      "r293-key-text"), "current Credits-off proxy classification");
+                      "r299-dust-renderer"), "current Credits-off proxy classification");
         check(!medieval_old_patch(medieval_known_d3d9_mode(mtw_runtime_proxy_variants[0].sha256)),
               "current Credits-off proxy is not historical");
         {
@@ -397,6 +397,102 @@ int wmain(int argc, wchar_t **argv) {
                 check(mtw_r293_feature_proxy_for_options(0u, v->fast, v->icon, v->zoom, v->credits) == v &&
                       !mtw_r293_feature_proxy_for_options(1u, v->fast, v->icon, v->zoom, v->credits),
                       "R293 history preserves exact independent option flags");
+            }
+            for (i = 0; i < sizeof(mtw_r293_terrain_proxy_variants) / sizeof(mtw_r293_terrain_proxy_variants[0]); ++i) {
+                const MtwR293TerrainProxyVariant *v = &mtw_r293_terrain_proxy_variants[i];
+                const char *mode = medieval_known_d3d9_mode(v->sha256);
+                check(!strcmp(mode, "r293-terrain-old") && medieval_old_patch(mode),
+                      "released R293 Terrain proxy remains an upgrade source");
+                current.exists = 1;
+                current.length = (int64_t)v->file_length;
+                strcpy(current.sha256, v->sha256);
+                decision = medieval_baseline_decision("D3D9.dll", &current, mode, "");
+                check(!decision.preserve_current && decision.archive_current &&
+                      !strcmp(decision.baseline_kind, "older-patch-archived"),
+                      "released R293 Terrain proxy archives exact bytes after receipt loss");
+                check(mtw_r293_terrain_proxy_for_options(1u, v->fast, v->icon, v->zoom, v->credits) == v &&
+                      !mtw_r293_terrain_proxy_for_options(0u, v->fast, v->icon, v->zoom, v->credits),
+                      "R293 history preserves exact Terrain option flags");
+            }
+            for (i = 0; i < sizeof(mtw_r294_terrain_proxy_variants) / sizeof(mtw_r294_terrain_proxy_variants[0]); ++i) {
+                const MtwR294TerrainProxyVariant *v = &mtw_r294_terrain_proxy_variants[i];
+                const char *mode = medieval_known_d3d9_mode(v->sha256);
+                check(!strcmp(mode, "r294-terrain-old") && medieval_old_patch(mode),
+                      "previous R294 Terrain proxy remains an upgrade source");
+                current.exists = 1;
+                current.length = (int64_t)v->file_length;
+                strcpy(current.sha256, v->sha256);
+                decision = medieval_baseline_decision("D3D9.dll", &current, mode, "");
+                check(!decision.preserve_current && decision.archive_current &&
+                      !strcmp(decision.baseline_kind, "older-patch-archived"),
+                      "previous R294 Terrain proxy archives exact bytes after receipt loss");
+                check(mtw_r294_terrain_proxy_for_options(1u, v->fast, v->icon, v->zoom, v->credits) == v &&
+                      !mtw_r294_terrain_proxy_for_options(0u, v->fast, v->icon, v->zoom, v->credits),
+                      "R294 history preserves exact Terrain option flags");
+            }
+            for (i = 0; i < sizeof(mtw_r295_terrain_proxy_variants) / sizeof(mtw_r295_terrain_proxy_variants[0]); ++i) {
+                const MtwR295TerrainProxyVariant *v = &mtw_r295_terrain_proxy_variants[i];
+                const char *mode = medieval_known_d3d9_mode(v->sha256);
+                check(!strcmp(mode, "r295-terrain-old") && medieval_old_patch(mode),
+                      "previous R295 Terrain proxy remains an upgrade source");
+                current.exists = 1;
+                current.length = (int64_t)v->file_length;
+                strcpy(current.sha256, v->sha256);
+                decision = medieval_baseline_decision("D3D9.dll", &current, mode, "");
+                check(!decision.preserve_current && decision.archive_current &&
+                      !strcmp(decision.baseline_kind, "older-patch-archived"),
+                      "previous R295 Terrain proxy archives exact bytes after receipt loss");
+                check(mtw_r295_terrain_proxy_for_options(1u, v->fast, v->icon, v->zoom, v->credits) == v &&
+                      !mtw_r295_terrain_proxy_for_options(0u, v->fast, v->icon, v->zoom, v->credits),
+                      "R295 history preserves exact Terrain option flags");
+            }
+            for (i = 0; i < sizeof(mtw_r296_terrain_proxy_variants) / sizeof(mtw_r296_terrain_proxy_variants[0]); ++i) {
+                const MtwR296TerrainProxyVariant *v = &mtw_r296_terrain_proxy_variants[i];
+                const char *mode = medieval_known_d3d9_mode(v->sha256);
+                check(!strcmp(mode, "r296-terrain-old") && medieval_old_patch(mode),
+                      "previous R296 Terrain proxy remains an upgrade source");
+                current.exists = 1;
+                current.length = (int64_t)v->file_length;
+                strcpy(current.sha256, v->sha256);
+                decision = medieval_baseline_decision("D3D9.dll", &current, mode, "");
+                check(!decision.preserve_current && decision.archive_current &&
+                      !strcmp(decision.baseline_kind, "older-patch-archived"),
+                      "previous R296 Terrain proxy archives exact bytes after receipt loss");
+                check(mtw_r296_terrain_proxy_for_options(1u, v->fast, v->icon, v->zoom, v->credits) == v &&
+                      !mtw_r296_terrain_proxy_for_options(0u, v->fast, v->icon, v->zoom, v->credits),
+                      "R296 history preserves exact Terrain option flags");
+            }
+            for (i = 0; i < sizeof(mtw_r297_terrain_proxy_variants) / sizeof(mtw_r297_terrain_proxy_variants[0]); ++i) {
+                const MtwR297TerrainProxyVariant *v = &mtw_r297_terrain_proxy_variants[i];
+                const char *mode = medieval_known_d3d9_mode(v->sha256);
+                check(!strcmp(mode, "r297-terrain-old") && medieval_old_patch(mode),
+                      "previous R297 Terrain proxy remains an upgrade source");
+                current.exists = 1;
+                current.length = (int64_t)v->file_length;
+                strcpy(current.sha256, v->sha256);
+                decision = medieval_baseline_decision("D3D9.dll", &current, mode, "");
+                check(!decision.preserve_current && decision.archive_current &&
+                      !strcmp(decision.baseline_kind, "older-patch-archived"),
+                      "previous R297 Terrain proxy archives exact bytes after receipt loss");
+                check(mtw_r297_terrain_proxy_for_options(1u, v->fast, v->icon, v->zoom, v->credits) == v &&
+                      !mtw_r297_terrain_proxy_for_options(0u, v->fast, v->icon, v->zoom, v->credits),
+                      "R297 history preserves exact Terrain option flags");
+            }
+            for (i = 0; i < sizeof(mtw_r298_terrain_proxy_variants) / sizeof(mtw_r298_terrain_proxy_variants[0]); ++i) {
+                const MtwR298TerrainProxyVariant *v = &mtw_r298_terrain_proxy_variants[i];
+                const char *mode = medieval_known_d3d9_mode(v->sha256);
+                check(!strcmp(mode, "r298-terrain-old") && medieval_old_patch(mode),
+                      "previous R298 Terrain proxy remains an upgrade source");
+                current.exists = 1;
+                current.length = (int64_t)v->file_length;
+                strcpy(current.sha256, v->sha256);
+                decision = medieval_baseline_decision("D3D9.dll", &current, mode, "");
+                check(!decision.preserve_current && decision.archive_current &&
+                      !strcmp(decision.baseline_kind, "older-patch-archived"),
+                      "previous R298 Terrain proxy archives exact bytes after receipt loss");
+                check(mtw_r298_terrain_proxy_for_options(1u, v->fast, v->icon, v->zoom, v->credits) == v &&
+                      !mtw_r298_terrain_proxy_for_options(0u, v->fast, v->icon, v->zoom, v->credits),
+                      "R298 history preserves exact Terrain option flags");
             }
             for (i = 0; i < sizeof(mtw_runtime_proxy_variants) / sizeof(mtw_runtime_proxy_variants[0]); ++i)
                 check(!medieval_old_patch(medieval_known_d3d9_mode(mtw_runtime_proxy_variants[i].sha256)),
@@ -423,7 +519,7 @@ int wmain(int argc, wchar_t **argv) {
         check(medieval_old_patch("r237-key-customisation"),
               "previous key proxy cannot become a clean original baseline");
         check(!strcmp(medieval_known_d3d9_mode(mtw_credits_proxy_variants[0].sha256),
-                      "r293-credits"), "current Credits-on proxy classification");
+                      "r299-dust-renderer-credits"), "current Credits-on proxy classification");
         check(!strcmp(medieval_known_d3d9_mode(mtw_r292_credits_proxy_variants[0].sha256),
                       "r292-credits-old"), "previous Credits-on proxy classification");
         check(medieval_old_patch("r292-credits-old"),

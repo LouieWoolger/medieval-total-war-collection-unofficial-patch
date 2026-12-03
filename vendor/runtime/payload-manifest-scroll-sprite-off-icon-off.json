@@ -1,7 +1,7 @@
 {
   "schema": "unofficial-medieval-total-war-patch-payload-v1",
   "component": "Terrain Movement Fix",
-  "runtime_identity": "R293-key-text-scroll-sprite-off-icon-off",
+  "runtime_identity": "R299-dust-renderer-scroll-sprite-off-icon-off",
   "dgvoodoo_version": "2.87.5",
   "target_executable": {
     "name": "Medieval_TW.exe",
@@ -9,9 +9,9 @@
   },
   "files": {
     "D3D9.dll": {
-      "length": 255488,
-      "sha256": "53C4AC86B892E8B197E474A209493F3F99922D594BF8A68E2F0B502F144BB9E2",
-      "provenance": "Source-built PE32 D3D9 proxy with exact supported game identity; dust transparency state, atlas mask and sampler are repaired only for selected draws while FastVideoMemoryAccess remains enabled."
+      "length": 257024,
+      "sha256": "3E3747A1F8B6F5C6431EA46F91D77DF07838F322285BF8A16F82D01F41C55997",
+      "provenance": "Source-built PE32 D3D9 proxy with verified game identity, native-rate gray smoke, and the existing dust rendering corrections. FastVideoMemoryAccess remains enabled."
     },
     "dgVoodoo_D3D9.dll": {
       "length": 482304,

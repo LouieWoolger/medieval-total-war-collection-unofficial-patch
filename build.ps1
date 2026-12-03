@@ -248,7 +248,8 @@ try {
         'tests/test_payload_provenance.py','tests/test_assets.py','tests/test_battle_icon_option.py','tests/test_installer_script.py','tests/test_name_title_component.py','tests/test_package_audit.py',
         'tests/test_build_workflow.py','tests/test_installer_elevation.py','tests/test_feature_runtime_platform.py',
         'tests/test_dust_flicker_status.py','tests/test_dust_gpu_target_guard.py',
-        'tests/test_dust_draw_identity.py','tests/test_dust_rgb565_operation_gate.py',
+        'tests/test_dust_draw_identity.py','tests/test_particle_normalization.py','tests/test_dust_scratch_recovery.py',
+        'tests/test_dust_rgb565_operation_gate.py',
         'tests/test_dust_alpha_shader.py','tests/test_dust_atlas_alpha.py',
         'tests/test_menu_focus_shader_provenance.py')
     $selection = Get-GameTestSelection

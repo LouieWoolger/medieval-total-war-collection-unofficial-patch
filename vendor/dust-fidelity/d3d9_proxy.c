@@ -21,6 +21,9 @@ extern IMAGE_DOS_HEADER __ImageBase;
 #define MTW_CALLSITE_RVA 0x001B96AFu
 #define MTW_PARTICLE_UPDATE_RVA 0x001B8000u
 #define MTW_LOOP_ELAPSED_RVA 0x0055EAECu
+#define MTW_PARTICLE_FRAME_ELAPSED_RVA 0x0074276Cu
+#define MTW_PARTICLE_VIEWPORT_RVA 0x004D01B4u
+#define MTW_PARTICLE_FRAME_ELAPSED_STORE_RVA 0x00032E10u
 #define MTW_PRODUCER_CALLSITE_RVA 0x001B9A24u
 #define MTW_PRODUCER_UPDATE_RVA 0x001B9640u
 #define MTW_BATTLE_TICK_RVA 0x00742768u
@@ -33,6 +36,7 @@ extern IMAGE_DOS_HEADER __ImageBase;
 #define PARTICLE_POSITION_X_OFFSET 0x74u
 #define PARTICLE_POSITION_Y_OFFSET 0x78u
 #define PARTICLE_POSITION_Z_OFFSET 0x7Cu
+#define IMPACT_SMOKE_BIRTH_SIZE 2.0f
 
 /* Calibrated against matched native size-by-age traces; override stays bounded. */
 #define MTW_DEFAULT_NATIVE_STEP_MS (1000.0f / 60.0f)
@@ -119,6 +123,9 @@ static ProducerUpdateFn original_producer_update;
 #endif
 #ifdef MTW_DUST_CHILD_DELTA
 static ParticleUpdateFn original_particle_update;
+static volatile DWORD *particle_frame_elapsed_ms;
+static volatile DWORD *particle_viewport_dimensions;
+static volatile LONG impact_smoke_reference_microseconds = 20000;
 #endif
 static volatile DWORD *loop_elapsed_ms;
 #ifndef MTW_DUST_CHILD_DELTA
@@ -148,6 +155,9 @@ static const BYTE expected_particle_fallthrough_bytes[4] = {
 static const BYTE expected_particle_update_bytes[7] = {
     0x83u, 0xECu, 0x08u, 0x56u, 0x57u, 0x8Bu, 0xF1u,
 };
+static const BYTE expected_particle_frame_elapsed_store[5] = {
+    0xA3u, 0x6Cu, 0x27u, 0xB4u, 0x00u,
+};
 #endif
 
 void mtw_dust_simulation_set_graphics_ready(int ready) {
@@ -161,8 +171,16 @@ int mtw_dust_simulation_hook_installed(void) {
 }
 
 void mtw_dust_simulation_set_reference_microseconds(DWORD step) {
-    if (step >= 10000u && step <= 100000u)
-        InterlockedExchange(&reference_step_microseconds, (LONG)step);
+    if (step < 10000u || step > 100000u) return;
+    InterlockedExchange(&reference_step_microseconds, (LONG)step);
+#ifdef MTW_DUST_CHILD_DELTA
+    if (particle_viewport_dimensions) {
+        const DWORD width = particle_viewport_dimensions[0];
+        const DWORD height = particle_viewport_dimensions[1];
+        step = mtw_impact_smoke_reference_us(step, width, height);
+    }
+    InterlockedExchange(&impact_smoke_reference_microseconds, (LONG)step);
+#endif
 }
 
 static void status_update_min(volatile LONG *target, LONG value) {
@@ -401,7 +419,7 @@ static int MTW_THISCALL producer_update_cadence_hook(void *producer_pointer) {
 
 #ifdef MTW_DUST_CHILD_DELTA
 static int MTW_THISCALL particle_update_delta_hook(void *particle_pointer) {
-    static const SIZE_T offsets[5] = {
+    static const SIZE_T offsets[MTW_PARTICLE_DELTA_FIELDS] = {
         PARTICLE_POSITION_X_OFFSET, PARTICLE_POSITION_Y_OFFSET,
         PARTICLE_POSITION_Z_OFFSET, PARTICLE_SIZE_X_OFFSET,
         PARTICLE_SIZE_Y_OFFSET,
@@ -409,31 +427,47 @@ static int MTW_THISCALL particle_update_delta_hook(void *particle_pointer) {
     BYTE *particle = (BYTE *)particle_pointer;
     DWORD type = 0u;
     DWORD elapsed = 0u;
-    float before[5];
-    int index;
+    unsigned int first = MTW_PARTICLE_DELTA_FIELDS;
+    float before[MTW_PARTICLE_DELTA_FIELDS];
+    unsigned int index;
     int result;
 
-    if (particle && graphics_ready && loop_elapsed_ms) {
+    if (particle && graphics_ready && loop_elapsed_ms && particle_frame_elapsed_ms) {
         type = read_particle_dword(particle, PARTICLE_TYPE_OFFSET);
-        if (type <= 1u) {
-            for (index = 0; index < 5; ++index)
+        first = mtw_first_normalized_particle_field(type);
+        if (first < MTW_PARTICLE_DELTA_FIELDS) {
+            for (index = first; index < MTW_PARTICLE_DELTA_FIELDS; ++index)
                 before[index] = read_particle_float(particle, offsets[index]);
-            elapsed = *loop_elapsed_ms;
+            /* Impact smoke grows once per particle-manager pass.
+               Simulation catch-up can overwrite the inner clock before that pass. */
+            elapsed = type == MTW_IMPACT_SMOKE_TYPE
+                ? *particle_frame_elapsed_ms : *loop_elapsed_ms;
         }
     }
     result = original_particle_update(particle);
-    if (!particle || !graphics_ready || type > 1u || result < 0 ||
-        elapsed == 0u || elapsed > MTW_MAX_NORMALIZED_ELAPSED_MS ||
+    if (!particle || !graphics_ready || first == MTW_PARTICLE_DELTA_FIELDS ||
+        result < 0 || elapsed > MTW_MAX_NORMALIZED_ELAPSED_MS ||
+        (elapsed == 0u && type != MTW_IMPACT_SMOKE_TYPE) ||
         read_particle_dword(particle, PARTICLE_TYPE_OFFSET) != type) {
         return result;
     }
-    for (index = 0; index < 5; ++index) {
+    const float reference_ms = (float)(type == MTW_IMPACT_SMOKE_TYPE
+        ? impact_smoke_reference_microseconds : reference_step_microseconds) / 1000.0f;
+    /* Keep the stock first increment because the elapsed interval predates
+       the child. A delayed manager pass also applies just one increment. */
+    if (type == MTW_IMPACT_SMOKE_TYPE &&
+        ((before[first] == IMPACT_SMOKE_BIRTH_SIZE &&
+          before[first + 1u] == IMPACT_SMOKE_BIRTH_SIZE) ||
+         (float)elapsed >= reference_ms)) {
+        return result;
+    }
+    for (index = first; index < MTW_PARTICLE_DELTA_FIELDS; ++index) {
         const float after = read_particle_float(particle, offsets[index]);
         write_particle_float(particle, offsets[index],
-            mtw_normalize_frame_delta(before[index], after, elapsed,
-                (float)reference_step_microseconds / 1000.0f));
+            mtw_normalize_frame_delta(before[index], after, elapsed, reference_ms));
     }
-    if (runtime_status) {
+    /* The v2 status block counts movement dust. */
+    if (runtime_status && type <= 1u) {
         InterlockedIncrement(&runtime_status->producer_hook_hits);
         InterlockedIncrement(type == 0u
             ? &runtime_status->producer_type0_hits
@@ -550,9 +584,16 @@ static int install_particle_delta_hook(void) {
                expected_particle_fallthrough_bytes,
                sizeof(expected_particle_fallthrough_bytes)) != 0 ||
         memcmp(original_entry, expected_particle_update_bytes,
-               sizeof(expected_particle_update_bytes)) != 0) return 0;
+               sizeof(expected_particle_update_bytes)) != 0 ||
+        memcmp(image_base + MTW_PARTICLE_FRAME_ELAPSED_STORE_RVA,
+               expected_particle_frame_elapsed_store,
+               sizeof(expected_particle_frame_elapsed_store)) != 0) return 0;
     original_particle_update = (ParticleUpdateFn)(void *)original_entry;
     loop_elapsed_ms = (volatile DWORD *)(void *)(image_base + MTW_LOOP_ELAPSED_RVA);
+    particle_frame_elapsed_ms =
+        (volatile DWORD *)(void *)(image_base + MTW_PARTICLE_FRAME_ELAPSED_RVA);
+    particle_viewport_dimensions =
+        (volatile DWORD *)(void *)(image_base + MTW_PARTICLE_VIEWPORT_RVA);
     patch[0] = 0xE8u;
     displacement = (DWORD)((ULONG_PTR)(void *)particle_update_delta_hook -
                            ((ULONG_PTR)callsite + sizeof(patch)));
@@ -561,6 +602,8 @@ static int install_particle_delta_hook(void) {
                              patch, sizeof(patch))) {
         original_particle_update = NULL;
         loop_elapsed_ms = NULL;
+        particle_frame_elapsed_ms = NULL;
+        particle_viewport_dimensions = NULL;
         return 0;
     }
     InterlockedExchange(&producer_hook_installed, 1);
