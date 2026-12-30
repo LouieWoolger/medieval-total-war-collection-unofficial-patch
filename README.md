@@ -2,8 +2,8 @@
 
 <img src=".github/banner_07.png" alt="Vundult's M:TW Patch" width="900">
 
-[![Downloads](https://img.shields.io/github/downloads/LouieWoolger/medieval-total-war-collection-unofficial-patch/total?style=for-the-badge)](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/releases)
-[![Release](https://img.shields.io/github/v/release/LouieWoolger/medieval-total-war-collection-unofficial-patch?style=for-the-badge)](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/LouieWoolger/vundults-medieval-total-war-patch/total?style=for-the-badge)](https://github.com/LouieWoolger/vundults-medieval-total-war-patch/releases)
+[![Release](https://img.shields.io/github/v/release/LouieWoolger/vundults-medieval-total-war-patch?style=for-the-badge)](https://github.com/LouieWoolger/vundults-medieval-total-war-patch/releases/latest)
 [![Discord](https://img.shields.io/discord/1505490825889579018?style=for-the-badge&logo=discord&label=Discord&color=5865F2)](https://discord.gg/zKbDADqWRC)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5F5F?style=for-the-badge&logo=ko-fi)](https://ko-fi.com/louiewoolger)
 
@@ -52,7 +52,7 @@ The patch also works with the XL 3.0 mod. If you add XL after the patch, run the
 ## Install
 
 1. Close the game.
-2. Download the installer from the [latest release](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/releases/latest) and run it.
+2. Download the installer from the [latest release](https://github.com/LouieWoolger/vundults-medieval-total-war-patch/releases/latest) and run it.
 3. Check the game folder. If it's wrong, choose the folder that contains `Medieval_TW.exe`.
 4. Tick the optional features you want, then click **Install**.
 
@@ -66,7 +66,7 @@ Run `Uninstall Vundult's MTW Patch.exe` in your game folder. This restores your 
 
 ## Help
 
-Ask on [Discord](https://discord.gg/zKbDADqWRC) or [open an issue](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/issues). If setup failed, include the newest log from `%LOCALAPPDATA%\Vundult's MTW Patch\Logs`.
+Ask on [Discord](https://discord.gg/zKbDADqWRC) or [open an issue](https://github.com/LouieWoolger/vundults-medieval-total-war-patch/issues). If setup failed, include the newest log from `%LOCALAPPDATA%\Vundult's MTW Patch\Logs`.
 
 ## Build from source
 

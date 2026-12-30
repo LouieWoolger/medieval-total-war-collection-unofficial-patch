@@ -440,11 +440,16 @@ def test_collection_patch_wizard_uses_current_wording() -> None:
     assert 'DetailPrint "Setup log: $LogDirectory"' in text
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    repository = "LouieWoolger/medieval-total-war-collection-unofficial-patch"
+    repository = "LouieWoolger/vundults-medieval-total-war-patch"
+    repo_url = f"https://github.com/{repository}"
+    downloads_badge = f"https://img.shields.io/github/downloads/{repository}/total?style=for-the-badge"
+    release_badge = f"https://img.shields.io/github/v/release/{repository}?style=for-the-badge"
     assert '<img src=".github/banner_07.png" alt="Vundult\'s M:TW Patch"' in readme
     assert (ROOT / ".github" / "banner_07.png").is_file()
-    assert f"https://img.shields.io/github/downloads/{repository}/total?style=for-the-badge" in readme
-    assert f"https://img.shields.io/github/v/release/{repository}?style=for-the-badge" in readme
+    assert f"[![Downloads]({downloads_badge})]({repo_url}/releases)" in readme
+    assert f"[![Release]({release_badge})]({repo_url}/releases/latest)" in readme
+    assert f"[latest release]({repo_url}/releases/latest)" in readme
+    assert f"[open an issue]({repo_url}/issues)" in readme
     assert "https://img.shields.io/discord/1505490825889579018?style=for-the-badge" in readme
     assert "https://img.shields.io/badge/Ko--fi-Support-FF5F5F?style=for-the-badge" in readme
     assert "An unofficial patch for **Medieval: Total War Collection** on Steam and GOG." in readme
