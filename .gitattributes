@@ -15,6 +15,10 @@
 *.py text eol=lf
 *.txt text eol=lf
 
+# These text files are embedded verbatim in the installer and its helper.
+/LICENSE text eol=crlf
+/src/medieval_fix_patcher.manifest text eol=crlf
+
 *.bin binary
 *.bmp binary
 *.cso binary

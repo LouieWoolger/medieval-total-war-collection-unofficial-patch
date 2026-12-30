@@ -10,7 +10,7 @@ int main(void) {
     assert(duration == 1500u);
     assert(mtw_fast_move_duration(0, 0, 30000, 0) == 2200u);
     r = mtw_fast_move_step(slots, 4, 1, 2, 0, 0, 2500, 0, 0, 1000, 1, 1, 1);
-    assert(!r.override); /* checked by default means native timing */
+    assert(!r.override); /* the native-speed argument is true when Slow is unchecked */
     r = mtw_fast_move_step(slots, 4, 1, 2, 0, 0, 2500, 0, 0, 1000, 1, 1, 0);
     assert(r.override && r.x == 0 && r.counter == 0);
     r = mtw_fast_move_step(slots, 4, 1, 2, 0, 0, 2500, 0, 0, 1600, 1, 1, 1);

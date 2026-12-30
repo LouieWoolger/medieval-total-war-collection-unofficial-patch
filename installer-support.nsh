@@ -2,11 +2,17 @@
 ; commit 013d5ed, installer-support.nsh. File/registry transactions are owned
 ; exclusively by Medieval's bundled native lifecycle helper.
 !include "installer-credits-payloads.nsh"
+
+!define SETUP_TEMP_FAILURE "Setup could not write to its temporary folder. Free up some space on your Windows drive, then run setup again."
+!define SETUP_LOG_FAILURE "Setup could not save its log. Free up some space on your Windows drive, then run setup again."
+
 Var LogDirectory
 Var LogBase
 Var InstallerLog
 Var HelperLog
 Var ConsoleLog
+Var PlayerMessage
+Var CanRetry
 Var ConsoleHandle
 Var NullInputHandle
 Var ConsoleFlushResult
@@ -17,6 +23,9 @@ Var InstallPhase
 Var InstallError
 Var CommandOptions
 Var ChildStatus
+!ifdef NATIVE_PAYLOAD
+Var ProbeXP
+!endif
 Var DiagnosticWriteFailed
 Var DiagnosticNativeError
 Var RequestedLogBase
@@ -51,6 +60,7 @@ Var ElevatedExit
     StrCpy $EnginePathInput "$PLUGINSDIR"
     Call ${PREFIX}ResolveEnginePath
     ${If} $EngineResolvedPath == ""
+        StrCpy $PlayerMessage "${SETUP_TEMP_FAILURE}"
         StrCpy $InstallError "error=engine_directory_resolution_failed $EnginePathDetail path=$EnginePathInput"
     ${Else}
     StrCpy $NativeDirectory "$EngineResolvedPath"
@@ -61,6 +71,9 @@ Var ElevatedExit
     File /oname=MinGW-w64-runtime.txt "${SOURCE_DIR}\licenses\MinGW-w64-runtime.txt"
     !if ${INCLUDE_RUNTIME} == 1
     File /oname=MinHook-LICENSE.txt "${SOURCE_DIR}\vendor\dust-fidelity\minhook\LICENSE.txt"
+    !ifdef NATIVE_PAYLOAD
+        !include "${NATIVE_PAYLOAD}\files.nsh"
+    !else
     SetOutPath "$PLUGINSDIR\payload-scroll-sprite-off"
     File /oname=payload-manifest.json "${SOURCE_DIR}\vendor\runtime\payload-manifest-scroll-sprite-off.json"
     File /oname=D3D9.dll "${SOURCE_DIR}\vendor\runtime\D3D9-scroll-sprite-off.dll"
@@ -142,7 +155,9 @@ Var ElevatedExit
     File /oname=D3D9.dll "${SOURCE_DIR}\vendor\runtime\D3D9-fast-icon-zoom.dll"
     !insertmacro MEDIEVAL_CREDITS_PAYLOAD_FILES
     !endif
+    !endif
     ${If} ${Errors}
+        StrCpy $PlayerMessage "${SETUP_TEMP_FAILURE}"
         StrCpy $InstallError "error=engine_extraction_failed directory=$NativeDirectory"
     ${EndIf}
     ${EndIf}
@@ -198,7 +213,7 @@ Function ${PREFIX}TryLogDirectory
         StrCpy $LogHandle ""
         Return
     ${EndIf}
-    FileWriteUTF16LE /BOM $LogHandle "Unofficial Medieval Patch $OperationName diagnostics$\r$\n"
+    FileWriteUTF16LE /BOM $LogHandle "${PRODUCT_NAME} $OperationName diagnostics$\r$\n"
     ${If} ${Errors}
         FileClose $LogHandle
         StrCpy $LogHandle ""
@@ -206,7 +221,6 @@ Function ${PREFIX}TryLogDirectory
 FunctionEnd
 
 Function ${PREFIX}InitializeDiagnostics
-    ${GetParameters} $CommandOptions
     StrCpy $LogBase ""
     ${GetOptions} $CommandOptions "/LOGDIR=" $LogBase
     StrCpy $RequestedLogBase "$LogBase"
@@ -214,19 +228,19 @@ Function ${PREFIX}InitializeDiagnostics
         Call ${PREFIX}TryLogDirectory
     ${EndIf}
     ${If} $LogHandle == ""
-        StrCpy $LogBase "$LOCALAPPDATA\Unofficial Medieval Patch\Logs"
+        StrCpy $LogBase "$LOCALAPPDATA\Vundult's MTW Patch\Logs"
         Call ${PREFIX}TryLogDirectory
     ${EndIf}
     ${If} $LogHandle == ""
-        StrCpy $LogBase "$TEMP\Unofficial Medieval Patch Logs"
+        StrCpy $LogBase "$TEMP\Vundult's MTW Patch Logs"
         Call ${PREFIX}TryLogDirectory
     ${EndIf}
     ${If} $LogHandle == ""
-        StrCpy $LogBase "$EXEDIR\Unofficial Medieval Patch Logs"
+        StrCpy $LogBase "$EXEDIR\Vundult's MTW Patch Logs"
         Call ${PREFIX}TryLogDirectory
     ${EndIf}
     ${If} $LogHandle == ""
-        MessageBox MB_ICONSTOP|MB_OK "No writable diagnostic location is available. The game was not changed. Run this installer with /LOGDIR= followed by a writable folder." /SD IDOK
+        MessageBox MB_ICONSTOP|MB_OK "${SETUP_LOG_FAILURE}" /SD IDOK
         SetErrorLevel 2
         Quit
     ${EndIf}
@@ -322,7 +336,31 @@ Function ${PREFIX}DisplayLogFile
         ${If} ${Errors}
             ${ExitDo}
         ${EndIf}
-        DetailPrint "$PatcherOutput"
+        ; Only a fixed message from the current helper is shown. The raw
+        ; error, full paths and hashes stay in the diagnostic files.
+        ${If} $DisplayLog == "$ConsoleLog"
+            StrCpy $0 "$PatcherOutput" 8
+            ${If} $0 == "PLAYER1 "
+            ${OrIf} $0 == "PLAYER0 "
+                StrCpy $PlayerMessage "$PatcherOutput" "" 8
+                StrCpy $CanRetry "$PatcherOutput" 1 6
+                ; Only setup knows the Unicode path of the log directory.
+                StrCpy $0 "$PlayerMessage" 10 -10
+                ${If} $0 == "Setup log:"
+                    StrCpy $PlayerMessage "$PlayerMessage $LogDirectory"
+                ${EndIf}
+            !if "${PREFIX}" == ""
+            ${ElseIf} $0 == "OPTIONS "
+                StrCpy $0 "$PatcherOutput" "" 8
+                StrLen $1 $0
+                ${If} $1 == 1
+                ${AndIf} $0 >= 0
+                ${AndIf} $0 <= 7
+                    StrCpy $InstalledOptions "$0"
+                ${EndIf}
+            !endif
+            ${EndIf}
+        ${EndIf}
         ${If} $PatcherOutput != ""
             StrCpy $EngineOutput "$PatcherOutput"
         ${EndIf}
@@ -335,6 +373,13 @@ Function ${PREFIX}RunHelper
     ; generic error flag cannot reliably retain it for a later GetLastError.
     StrCpy $ChildStatus "not-started"
     StrCpy $0 '"$NativeDirectory\medieval_fix_patcher.exe" --request "$NativeDirectory\request.ini" --output Human'
+    !ifdef NATIVE_PAYLOAD
+    !if "${PREFIX}" == ""
+    ${If} $ProbeXP == 1
+        StrCpy $0 '"$NativeDirectory\medieval_fix_patcher.exe" --probe-xp-terrain'
+    ${EndIf}
+    !endif
+    !endif
     ; Inheritable console/NUL handles capture startup diagnostics. This
     ; captures errors before the helper can open its own diagnostic stream.
     System::Call '*(i 12,p 0,i 1) p.r1'
@@ -343,6 +388,7 @@ Function ${PREFIX}RunHelper
     Pop $ConsoleHandle
     ${If} $ConsoleHandle == -1
         System::Free $1
+        StrCpy $PlayerMessage "${SETUP_LOG_FAILURE}"
         StrCpy $InstallError "error=console_log_open_failed native_error=$4"
         Return
     ${EndIf}
@@ -352,6 +398,7 @@ Function ${PREFIX}RunHelper
     System::Free $1
     ${If} $NullInputHandle == -1
         System::Call 'kernel32::CloseHandle(p $ConsoleHandle)'
+        StrCpy $PlayerMessage "Windows could not start the patch process. Restart Windows and try again."
         StrCpy $InstallError "error=child_input_open_failed native_error=$4"
         Return
     ${EndIf}
@@ -365,6 +412,7 @@ Function ${PREFIX}RunHelper
         System::Call 'kernel32::CloseHandle(p $ConsoleHandle)'
         System::Free $1
         System::Free $2
+        StrCpy $PlayerMessage "Part of setup could not start. Your antivirus may have blocked it."
         StrCpy $InstallError "error=helper_start_failed native_error=$4"
         Return
     ${EndIf}
@@ -380,6 +428,7 @@ Function ${PREFIX}RunHelper
             ${ExitDo}
         ${EndIf}
         ${If} $3 != 258
+            StrCpy $PlayerMessage "Setup lost contact with the patch tool. Wait for it to close before running setup again."
             StrCpy $InstallError "error=helper_wait_failed wait_status=$3"
             ; Keep handle open until process completes; do not pretend a
             ; running transaction failed or delete its extracted executable.
@@ -396,11 +445,13 @@ Function ${PREFIX}RunHelper
     Pop $ConsoleFlushResult
     System::Call 'kernel32::CloseHandle(p $ConsoleHandle)'
     ${If} $3 == 0
+        StrCpy $PlayerMessage "Setup could not confirm the result. Setup log: $LogDirectory"
         StrCpy $InstallError "error=helper_exit_status_failed native_error=$4"
         Return
     ${EndIf}
     StrCpy $ChildStatus "$0"
     ${If} $ConsoleFlushResult == 0
+        StrCpy $PlayerMessage "${SETUP_LOG_FAILURE}"
         StrCpy $InstallError "error=console_log_flush_failed native_error=$ConsoleFlushError child_exit=$ChildStatus"
     ${EndIf}
 FunctionEnd
@@ -477,6 +528,7 @@ Function ${PREFIX}WriteEngineRequest
     StrCpy $EnginePathInput "$EXEPATH"
     Call ${PREFIX}ResolveEnginePath
     ${If} $EngineResolvedPath == ""
+        StrCpy $PlayerMessage "Windows could not open this installer. Copy it to a local folder and try again."
         StrCpy $InstallError "error=installer_path_resolution_failed $EnginePathDetail path=$EnginePathInput"
         Return
     ${EndIf}
@@ -488,6 +540,7 @@ Function ${PREFIX}WriteEngineRequest
     ClearErrors
     FileOpen $RequestHandle "$PLUGINSDIR\request.ini" w
     ${If} ${Errors}
+        StrCpy $PlayerMessage "${SETUP_TEMP_FAILURE}"
         StrCpy $InstallError "error=engine_request_open_failed"
         Return
     ${EndIf}
@@ -522,6 +575,7 @@ Function ${PREFIX}WriteEngineRequest
     FileClose $RequestHandle
     ${If} $RequestWriteFailed == "1"
     ${OrIf} $LogFlushResult == 0
+        StrCpy $PlayerMessage "${SETUP_TEMP_FAILURE}"
         StrCpy $InstallError "error=engine_request_write_failed native_error=$LogFlushNativeError"
     ${EndIf}
 FunctionEnd
@@ -532,6 +586,8 @@ Function ${PREFIX}InvokeEngine
     StrCpy $ChildStatus "not-started"
     StrCpy $InstallError ""
     StrCpy $EngineOutput ""
+    StrCpy $PlayerMessage ""
+    StrCpy $CanRetry "0"
     StrCpy $InstallPhase "$EngineOperation"
     Call ${PREFIX}LogPhase
     StrCpy $LogLine "operation=$EngineOperation target=$INSTDIR"
@@ -561,6 +617,7 @@ Function ${PREFIX}InvokeEngine
         Return
     ${EndIf}
     ${IfNot} ${FileExists} "$HelperLog"
+        StrCpy $PlayerMessage "${SETUP_LOG_FAILURE}"
         StrCpy $InstallError "error=helper_log_missing"
         StrCpy $EngineExitCode "3"
         Return
@@ -577,13 +634,37 @@ FunctionEnd
 !insertmacro MEDIEVAL_ENGINE_REQUEST ""
 !insertmacro MEDIEVAL_ENGINE_REQUEST "un."
 
+!macro PLAYER_FEEDBACK PREFIX
+Function ${PREFIX}ExplainFailure
+    ${If} $PlayerMessage != ""
+        Return
+    ${EndIf}
+    StrCpy $0 "$InstallError" 14
+    ${If} $0 == "error=invalid_"
+        StrCpy $PlayerMessage "A setup option is invalid. Use 0 or 1 for each command-line option."
+        Return
+    ${EndIf}
+    ${If} $DiagnosticWriteFailed == "1"
+        StrCpy $PlayerMessage "${SETUP_LOG_FAILURE}"
+    ${ElseIf} $InstallPhase == "extraction-engine"
+        StrCpy $PlayerMessage "${SETUP_TEMP_FAILURE}"
+    ${ElseIf} $EngineExitCode == "740"
+        StrCpy $PlayerMessage "Administrator permission is needed. Run setup as administrator using the same account."
+    ${Else}
+        StrCpy $PlayerMessage "The patch could not finish. Don't delete anything from the game folder. Setup log: $LogDirectory"
+    ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro PLAYER_FEEDBACK ""
+!insertmacro PLAYER_FEEDBACK "un."
+
 Function FailInstallation
     Call LogPhase
     StrCpy $LogLine "result=failure $InstallError"
     Call WriteDiagnostic
-    DetailPrint "$InstallError"
-    DetailPrint "Diagnostics: $LogDirectory"
-    MessageBox MB_ICONSTOP|MB_OK "Installation could not complete during $InstallPhase.$\r$\n$EngineOutput$\r$\n$InstallError$\r$\n$\r$\nDiagnostics:$\r$\n$LogDirectory$\r$\n$\r$\nKeep any recovery files and include these logs when requesting help." /SD IDOK
+    Call ExplainFailure
+    DetailPrint "Setup log: $LogDirectory"
+    MessageBox MB_ICONSTOP|MB_OK "$PlayerMessage" /SD IDOK
     ${If} $EngineExitCode == "740"
         SetErrorLevel 740
     ${ElseIf} $ChildStatus == "3"
@@ -632,7 +713,7 @@ Function InstallWithAdministratorPermission
     ${OrIf} $RequiredOwnerSid == ""
         Goto elevationIdentityFailed
     ${EndIf}
-    DetailPrint "Windows permission is needed to update an older patch entry."
+    DetailPrint "Windows will ask for permission to update an older version of the patch."
     ; NSIS /D= must be last and unquoted, including paths with spaces.
     StrCpy $ElevationArguments '/S /REQUIREOWNER=$RequiredOwnerSid /LOGDIR="$LogDirectory\elevated" /TERRAINFIX=$TerrainSelected /SCROLLFIX=$ScrollSelected /SPRITEFIX=$SpriteSelected /TUTORIALFIX=$TutorialSelected /PARCHMENTFIX=$ParchmentSelected /ECONOMYFIX=$EconomySelected /ZOOMFIX=$ZoomSelected /CREDITSFIX=$CreditsSelected /KEYFIX=$KeySelected /NAMEFIX=$NameSelected /FASTMOVESFIX=$FastSelected /BATTLEICONFIX=$BattleIconSelected /D=$INSTDIR'
     StrLen $0 $ElevationArguments

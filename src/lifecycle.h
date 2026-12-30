@@ -3,6 +3,27 @@
 /* One C99 coordinator for Medieval install, repair, migration and removal.
    Runtime bytes, identities and durable wire records stay Medieval-specific. */
 #include "install_transaction.h"
+/* The five receipt slots retain their historical order. A native build
+   owns only slot 4. Keep old DLL originals private until removal. */
+#ifdef MTW_NATIVE_PACKAGE
+/* Slot order follows medieval_payload_names. A legacy receipt alone is
+   insufficient to identify a live wrapper over a private original. */
+static inline int mtw_previous_wrapper(size_t i, const PatchFileRecord *file) {
+    static const char *const hashes[] = {
+        "6A0CA214784BE04B7C8B547105AA9D79ACF4DC26C0B6F8702B437DDCA54058B2",
+        "612A24408A090A3C6F3886557FA18034EE742E94AD0A40EBDF854D2816176C2E",
+        "93C534F2D17419EA78F15551F7E0AAC78B3C503733A840914FA063708A5AFE8E"
+    };
+    return i < sizeof hashes / sizeof *hashes && file->exists && !strcmp(file->sha256, hashes[i]);
+}
+#endif
+static inline int mtw_wants_runtime(const MedievalEngine *m, size_t i) {
+#ifndef MTW_NATIVE_PACKAGE
+    if (m->options.terrain_fix) return 1;
+#endif
+    return i == 4u && (m->options.terrain_fix || m->options.fast_moves_fix ||
+        m->options.zoom_fix || m->options.battle_icon_fix || m->options.credits_fix);
+}
 static inline int mtw_config_check(MedievalEngine *m, PatchGuard *g, const wchar_t *path, PatchError *e) {
     static const char *const names[] = {"Resampling", "ScalingMode", "FullscreenAttributes", "FastVideoMemoryAccess", "FPSLimit"};
     static const char *const values[] = {"lanczos-3", "stretched_ar", "fake", "true", "0"};
@@ -54,18 +75,55 @@ static inline int mtw_verify_runtime(MedievalEngine *m, size_t file_count, Patch
         if (!patch_record_equal(&actual, &m->payload_records[i]))
             return mtw_fail(m, e, "verification_failed", "Installed runtime verification failed for %s.", medieval_payload_names[i]);
     }
-    return !m->options.terrain_fix ||
+    /* Only an installed dgVoodoo runtime has locked configuration values. */
+    return !m->options.terrain_fix || !m->payload_records[0].exists || !m->payload_records[3].exists ||
            mtw_config_check(m, &m->guard, mtw_live(m, "dgVoodoo.conf", e), e);
 }
+/* Removing XL 3.0 deletes shared game files without removing the EXE.
+   Confirm the two surviving production tables before diagnosing this
+   pattern. Do not fingerprint mod contents or require unrelated data
+   files to be unlocked. Restore and transaction recovery stay available. */
+static inline int mtw_check_campaign_files(MedievalEngine *m, PatchError *e) {
+    static const char *const tables[] = {
+        "PROJECTILESTATS.TXT", "regowner_table", "VIKINGS_UNIT_PROD.TXT", "CRUSADERS_UNIT_PROD11.TXT"
+    };
+    size_t i;
+    for (i = 0; i < sizeof(tables) / sizeof(tables[0]); ++i) {
+        wchar_t *path = mtw_path(m, m->guard.canonical, tables[i], e), *native;
+        DWORD attributes;
+        if (!path || !patch_native_path(&m->memory, path, &native, e)) return 0;
+        attributes = GetFileAttributesW(native);
+        if (i < 2) {
+            if (attributes != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) return 1;
+        } else if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return 1;
+    }
+    return mtw_fail(m, e, "campaign_data_missing",
+                    "PROJECTILESTATS.TXT and regowner_table are missing. Restore the complete game data before patching.");
+}
+
 static inline int mtw_preinstall_mode(MedievalEngine *m, const char **mode, PatchError *e) {
     PatchFileRecord record;
     size_t i;
     *mode = "clean";
+#ifdef MTW_NATIVE_PACKAGE
+    /* We reach clean-install detection only after receipt and pending
+       transaction handling. A replacement EXE is never a new original,
+       even with a matching graphics library or a loose backup nearby. */
+    MtwExeVariant variant;
+    MTW_TRY(mtw_relative_record(m, "Medieval_TW.exe", &record, e));
+    if (record.exists && mtw_exe_variant_from_hash(record.sha256, (size_t)record.length, &variant) &&
+        (variant.scroll || variant.sprite || variant.tutorial || variant.ui || variant.economy || variant.key))
+        return mtw_fail(m, e, "untracked_replacement",
+                        "Patched Medieval_TW.exe without a receipt. Preserve this folder and its recovery files.");
+#endif
     MTW_TRY(mtw_relative_record(m, "D3D8.dll", &record, e));
     if (record.exists) return mtw_fail(m, e, "d3d8_conflict", "D3D8.dll is present. Remove or isolate that wrapper before installing this patch.");
     MTW_TRY(mtw_relative_record(m, "D3D9.dll", &record, e));
     if (record.exists) {
         *mode = medieval_known_d3d9_mode(record.sha256);
+#ifdef MTW_NATIVE_PACKAGE
+        if (mtw_reshade_build(record.sha256)) *mode = "reshade";
+#endif
         if (!**mode) return mtw_fail(m, e, "wrapper_conflict", "D3D9.dll is not a recognized wrapper build (SHA-256 %s). No files were changed.", record.sha256);
     }
     for (i = 0; i < 3; ++i) {
@@ -73,12 +131,21 @@ static inline int mtw_preinstall_mode(MedievalEngine *m, const char **mode, Patc
         if (record.exists && strcmp(record.sha256, m->payload_records[i].sha256))
             return mtw_fail(m, e, "wrapper_conflict", "An unrecognized wrapper was preserved: %s. Remove or isolate it before installing this patch.", medieval_payload_names[i]);
     }
-    if (!m->options.terrain_fix) {
+    if (!mtw_wants_runtime(m, 0)) {
         for (i = 0; i < MEDIEVAL_RUNTIME_COUNT; ++i) {
             MTW_TRY(mtw_relative_record(m, medieval_payload_names[i], &record, e));
+#ifdef MTW_NATIVE_PACKAGE
+            if (i == 4u && !strcmp(*mode, "reshade") && mtw_reshade_build(record.sha256)) continue;
+            /* A settings file on its own is inert. Keep its exact bytes.
+             * An executable wrapper in any other slot still conflicts. */
+            if (i == 3u) {
+                m->payload_records[i] = record;
+                continue;
+            }
+#endif
             if (record.exists)
                 return mtw_fail(m, e, "wrapper_conflict",
-                                "Scrolling-only setup found a pre-existing wrapper. Preserve or isolate it before installing; no runtime file was changed.");
+                                "Setup found a pre-existing wrapper. Preserve or isolate it before installing; no runtime file was changed.");
         }
     }
     return 1;
@@ -111,7 +178,7 @@ static inline int mtw_read_receipt(MedievalEngine *m, MedievalReceipt *receipt, 
         PatchRegistrySnapshot registry;
         const JsonValue *v;
         int owned;
-        MTW_TRY(mtw_relative_record(m, MEDIEVAL_UNINSTALL_NAME, &after, e));
+        MTW_TRY(mtw_relative_record(m, receipt->uninstaller_name, &after, e));
         if (after.exists) return mtw_fail(m, e, "recovery_required", "Restored metadata still has a removal program. Recover the interrupted transaction before reinstalling.");
         MTW_TRY(mtw_registry_snapshot(m, "CurrentUser", "Registry32", m->identity.registration_key, &registry, e));
         for (v = registry.values->child; v; v = v->next) {
@@ -142,12 +209,12 @@ static inline int mtw_verify_installed(MedievalEngine *m, const MedievalReceipt 
     PatchRegistrySnapshot registry, wanted;
     JsonValue *raw;
     int equal;
-    MTW_TRY(mtw_relative_record(m, MEDIEVAL_UNINSTALL_NAME, &file, e));
+    MTW_TRY(mtw_relative_record(m, r->uninstaller_name, &file, e));
     if (!file.exists || strcmp(file.sha256, r->uninstaller_sha256))
         return mtw_fail(m, e, "verification_failed", "The installed patch uninstaller is missing or changed. Run setup to repair this installation.");
     MTW_TRY(mtw_registry_snapshot(m, "CurrentUser", "Registry32", m->identity.registration_key, &registry, e));
     if (!registry.exists) return mtw_fail(m, e, "verification_failed", "The patch Windows entry is missing. Run setup to restore it.");
-    MTW_TRY(medieval_registry_installed_identity(&m->identity, &registry, r->installation_id, e) &&
+    MTW_TRY(medieval_registry_installed_identity(&m->identity, &registry, r->installation_id, r->uninstaller_name, e) &&
             mtw_installed_registry(m, r, &registry, &raw, e) &&
             patch_registry_validate(&m->identity.registry, raw, &wanted, e) &&
             mtw_registry_compare(m, &registry, &wanted, &equal, e));
@@ -196,7 +263,7 @@ static inline int mtw_archive(MedievalEngine *m, const MedievalArchiveSource *so
     wchar_t *directory, *path;
     size_t i, archive_length;
     int equal;
-    static const char readme[] = "Unofficial Medieval Patch recovery archive\r\n\r\nThese verified copies were preserved before active files were replaced or removed.\r\nThey may include personal modifications or an older patch, and are not a claim of clean game originals.\r\nThe archive is not an active patch. Keep it until you have checked the game; it may be copied elsewhere.\r\nSee manifest.json for original locations, sizes and SHA-256 hashes.\r\n";
+    static const char readme[] = MEDIEVAL_PRODUCT_NAME " recovery archive\r\n\r\nThese verified copies were preserved before active files were replaced or removed.\r\nThey may include personal modifications or an older patch, and are not a claim of clean game originals.\r\nThe archive is not an active patch. Keep it until you have checked the game; it may be copied elsewhere.\r\nSee manifest.json for original locations, sizes and SHA-256 hashes.\r\n";
     if (!count) return 1;
     MTW_TRY(mtw_guid(id, e));
     snprintf(relative, sizeof relative, ".medieval-recovery-%.12s", id);
@@ -276,22 +343,38 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
     unsigned char *rebased_original_bytes = NULL;
     size_t rebased_original_length = 0;
     int retire_originals[MEDIEVAL_FILE_COUNT] = {0}, retire_legacy = 0, repair = previous != NULL;
+    int rename_remover = repair && !previous->legacy &&
+                         mtw_is(previous->uninstaller_name, MEDIEVAL_PREVIOUS_UNINSTALL_NAME);
     int prior_name_data = repair && !previous->legacy && !previous->old_v2 &&
                           !previous->old_v3 && !previous->old_v4 && !previous->old_v5 &&
                           medieval_receipt_file_count(previous) > 8u;
     int prior_name_selected = prior_name_data &&
                               (previous->name_fix_enabled || m->options.name_fix);
+    int adopt_xl = 0;
     int prior_title_data = repair && medieval_receipt_file_count(previous) > 9u;
     int prior_title_selected = prior_title_data &&
                                (previous->marriage_title_fix_enabled || m->options.marriage_title_fix);
     const char *mode;
     char id[37], utc[32], relative[192], name[160];
     static const size_t original_order[MEDIEVAL_FILE_COUNT] = {5, 6, 7, 8, 9, 4, 2, 1, 3, 0};
+    /* File I/O accepts extended paths. The registered removal program must
+       also be launchable as an ordinary Win32 executable. Count UTF-16
+       units, the directory separator and the ASCII file name. */
+    if (wcslen(m->guard.canonical) + 1 + strlen(MEDIEVAL_UNINSTALL_NAME) >= MAX_PATH)
+        return mtw_fail(m, e, "remover_path_too_long",
+            "The registered uninstaller path would exceed the Win32 process path limit.");
     MTW_TRY(mtw_observe(m, e));
-    if (repair && !m->options.terrain_fix)
-        for (i = 0; i < MEDIEVAL_RUNTIME_COUNT; ++i)
-            if (i != 4u || !(m->options.fast_moves_fix || m->options.zoom_fix || m->options.battle_icon_fix || m->options.credits_fix))
-                m->payload_records[i] = previous->files[i].original;
+    if (repair) {
+        for (i = 0; i < MEDIEVAL_RUNTIME_COUNT; ++i) {
+            if (mtw_wants_runtime(m, i)) continue;
+#ifdef MTW_NATIVE_PACKAGE
+            /* Never put an inactive DLL back beside native Terrain. Keep the
+               verified snapshot in the receipt for a transactional restore. */
+            if (m->options.terrain_fix && i < 3u) continue;
+#endif
+            m->payload_records[i] = previous->files[i].original;
+        }
+    }
     if (!m->options.uninstaller || !*m->options.uninstaller)
         return mtw_fail(m, e, "invalid_payload", "The installer did not supply its generated removal program. No runtime files were changed.");
     MTW_TRY(mtw_external_record(m->options.uninstaller, &remover, e));
@@ -299,6 +382,12 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
     if (repair) mode = previous->preinstall_mode;
     else MTW_TRY(mtw_preinstall_mode(m, &mode, e));
     MTW_TRY(mtw_relative_record(m, MEDIEVAL_UNINSTALL_NAME, &current_remover, e));
+    if (rename_remover && !current_remover.exists) {
+        MTW_TRY(mtw_relative_record(m, previous->uninstaller_name, &current_remover, e));
+        rename_remover = current_remover.exists;
+    } else if (rename_remover) {
+        return mtw_fail(m, e, "uninstaller_name_in_use", "The new uninstaller filename is occupied. Preserve that file outside the game folder before upgrading.");
+    }
     if (current_remover.exists && (!repair || previous->legacy || strcmp(current_remover.sha256, previous->uninstaller_sha256)))
         return mtw_fail(m, e, "uninstaller_name_in_use", "The requested uninstaller filename is occupied by an unrecognized or changed file. Preserve it outside the game folder before retrying setup.");
     if (m->options.installer && *m->options.installer) MTW_TRY(mtw_external_record(m->options.installer, &installer, e));
@@ -321,7 +410,8 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
             mtw_boolean(d, receipt, "credits_flash_fix_enabled", m->options.credits_fix, e) &&
             mtw_text(d, receipt, "sprite_delivery", "direct-exe", e));
     MTW_TRY(mtw_registry_snapshot(m, "CurrentUser", "Registry32", m->identity.registration_key, &registry, e) &&
-            medieval_registry_ownership(&m->identity, &registry, mtw_s(receipt, "installation_id"), e));
+            medieval_registry_ownership(&m->identity, &registry, mtw_s(receipt, "installation_id"),
+                                        repair && !previous->legacy ? previous->uninstaller_name : NULL, e));
     /* Check every registration this upgrade owns before archives, receipts,
        uninstaller retirement or runtime publication can change the target. */
     MTW_TRY(patch_registry_writable(&m->identity.registry, "CurrentUser", "Registry32", m->identity.registration_key, e));
@@ -340,11 +430,26 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
             char *product, *company;
             MTW_TRY(mtw_version_string(m, old_executable, L"ProductName", &product, e) &&
                     mtw_version_string(m, old_executable, L"CompanyName", &company, e));
-            if ((!mtw_is(product, MEDIEVAL_PRODUCT_NAME) && !mtw_is(product, "Unofficial Medieval: Total War Patch")) || !mtw_is(company, "Louie Woolger"))
+            if ((!mtw_is(product, MEDIEVAL_LEGACY_PRODUCT_NAME) && !mtw_is(product, "Unofficial Medieval: Total War Patch")) || !mtw_is(company, "Louie Woolger"))
                 return mtw_fail(m, e, "legacy_uninstaller_conflict", "The old metadata-directory Uninstall.exe has an unrecognized identity. Preserve it outside the game folder before migrating.");
             MTW_TRY(mtw_archive_source(m, sources, &count, "legacy-uninstaller.exe", MEDIEVAL_STATE_NAME "/Uninstall.exe", e));
             retire_legacy = 1;
         }
+    }
+    /* XL may have been installed since the last setup. Only switch all
+       four snapshots together, from the exact unmodified XL inputs.
+       The existing archive and transaction preserve the old snapshots. */
+    if (repair && prior_title_data && !mtw_text_record(mtw_xl_campaign, &previous->files[6].original)) {
+        adopt_xl = 1;
+        for (i = 6; i < MEDIEVAL_FILE_COUNT; ++i) {
+            PatchFileRecord live_text;
+            MTW_TRY(mtw_relative_record(m, medieval_payload_names[i], &live_text, e));
+            if (!mtw_text_record(i == 6 ? mtw_xl_campaign : mtw_xl_character[i - 7], &live_text)) {
+                adopt_xl = 0;
+                break;
+            }
+        }
+        if (adopt_xl) prior_name_data = prior_title_data = prior_name_selected = prior_title_selected = 0;
     }
     files = json_get(receipt, "files");
     for (i = 0; i < 5; ++i) {
@@ -356,6 +461,17 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
         MTW_TRY(mtw_record(m, path, &current, e));
         if (repair) {
             const MedievalFileState *prior = &previous->files[i];
+#ifdef MTW_NATIVE_PACKAGE
+            if (i == 4u && current.exists && mtw_reshade_build(current.sha256))
+                return mtw_fail(m, e, "reshade_replaced", "ReShade is in the patch DLL slot. Preserve it before repairing.");
+            /* Never retire an unrelated file occupying an old wrapper slot. */
+            if (current.exists && strcmp(current.sha256, prior->installed.sha256) &&
+                (!prior->original.exists || strcmp(current.sha256, prior->original.sha256)))
+                return mtw_fail(m, e, "wrapper_conflict", "Changed runtime file preserved: %s.", medieval_payload_names[i]);
+            if (m->options.terrain_fix && i < 3u && prior->original.exists && current.exists &&
+                (!patch_record_equal(&current, &prior->installed) || !mtw_previous_wrapper(i, &current)))
+                return mtw_fail(m, e, "wrapper_conflict", "Unrecognized live wrapper preserved: %s.", medieval_payload_names[i]);
+#endif
             rec = json_get(files, medieval_payload_names[i]);
             if (current.exists && strcmp(current.sha256, prior->installed.sha256) &&
                 (!prior->original.exists || strcmp(current.sha256, prior->original.sha256)))
@@ -364,7 +480,10 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
                 snprintf(name, sizeof name, "legacy-original-%s", medieval_payload_names[i]);
                 snprintf(relative, sizeof relative, MEDIEVAL_STATE_NAME "/originals/%s", medieval_payload_names[i]);
                 MTW_TRY(mtw_archive_source(m, sources, &count, name, relative, e));
-                if (medieval_old_patch(mode) && medieval_known_old_runtime(medieval_payload_names[i], prior->original.sha256, m->payload_records[i].sha256)) {
+                /* An inactive slot may point at the original itself. Equality
+                   with that record is not evidence of patch ownership. */
+                if (mtw_wants_runtime(m, i) && medieval_old_patch(mode) &&
+                    medieval_known_old_runtime(medieval_payload_names[i], prior->original.sha256, m->payload_records[i].sha256)) {
                     MTW_TRY(mtw_text(d, rec, "legacy_original_sha256", prior->original.sha256, e) &&
                             mtw_boolean(d, rec, "existed", 0, e) &&
                             json_set(d, rec, "original_sha256", json_new(d, JSON_NULL, e), e) &&
@@ -382,7 +501,11 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
             if (!strcmp(baseline, "older-patch-archived")) MTW_TRY(mtw_text(d, receipt, "restoration_kind", "older-patch-removed-with-archive", e));
             rec = json_new(d, JSON_OBJECT, e);
             snprintf(relative, sizeof relative, "originals/%s", medieval_payload_names[i]);
-            snprintf(name, sizeof name, "%s.unofficial-patch.bak", medieval_payload_names[i]);
+            /* A supported original ReShade becomes the live optional DLL.
+               The independent private original still drives restoration. */
+            if (i == 4u && preserve && mtw_reshade_build(current.sha256))
+                strcpy(name, "ReShade32.dll");
+            else snprintf(name, sizeof name, "%s.unofficial-patch.bak", medieval_payload_names[i]);
             MTW_TRY(rec && mtw_boolean(d, rec, "existed", preserve, e) &&
                     json_set(d, rec, "original_sha256", preserve ? json_text(d, current.sha256, e) : json_new(d, JSON_NULL, e), e) &&
                     json_set(d, rec, "original_length", preserve ? json_number(d, (int64_t)current.length, e) : json_new(d, JSON_NULL, e), e) &&
@@ -393,6 +516,8 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
                     json_set(d, rec, "sidecar_relative", preserve ? json_text(d, name, e) : json_new(d, JSON_NULL, e), e) &&
                     mtw_boolean(d, rec, "sidecar_created", 0, e) && mtw_text(d, rec, "baseline_kind", baseline, e));
             MTW_TRY(mtw_relative_record(m, name, &sidecar, e));
+            if (!strcmp(name, "ReShade32.dll") && sidecar.exists)
+                return mtw_fail(m, e, "reshade_conflict", "Both ReShade file names are occupied.");
             sidecar_created = preserve && strcmp(current.sha256, m->payload_records[i].sha256) && !sidecar.exists;
             MTW_TRY(mtw_boolean(d, rec, "sidecar_created", sidecar_created, e) && json_set(d, files, medieval_payload_names[i], rec, e));
             if (preserve) {
@@ -528,7 +653,7 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
         MTW_TRY(locale_path && mtw_record(m, locale_path, &current_locale, e));
         if (!current_locale.exists)
             return mtw_fail(m, e, "unsupported_locale", "The English campaign text file is missing.");
-        if (repair && !previous->legacy && !previous->old_v2 &&
+        if (repair && !adopt_xl && !previous->legacy && !previous->old_v2 &&
             !previous->old_v3 && !previous->old_v4) {
             const MedievalFileState *prior = &previous->files[6];
             if (!patch_record_equal(&current_locale, &prior->installed) &&
@@ -553,11 +678,15 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
                                            MEDIEVAL_STATE_NAME "/originals/CHANGES.TXT", e));
         }
         if ((m->options.fast_moves_fix || m->options.zoom_fix) &&
+            !mtw_text_record(mtw_xl_campaign, &original_locale) &&
             (strcmp(original_locale.sha256, MTW_CAMPAIGN_LOCALE_STOCK_SHA256) ||
              original_locale.length != MTW_CAMPAIGN_LOCALE_STOCK_SIZE))
             return mtw_fail(m, e, "unsupported_locale", "Campaign tray options require the exact supported English campaign text.");
         m->payload_records[6] = original_locale;
-        if (m->options.fast_moves_fix || m->options.zoom_fix) {
+        if (mtw_text_record(mtw_xl_campaign, &original_locale)) {
+            mtw_select_text(&m->payload_records[6], mtw_xl_campaign +
+                            !!m->options.fast_moves_fix + 2 * !!m->options.zoom_fix);
+        } else if (m->options.fast_moves_fix || m->options.zoom_fix) {
             m->payload_records[6].length = m->options.zoom_fix ?
                 (m->options.fast_moves_fix ? MTW_CAMPAIGN_LOCALE_FAST_ZOOM_SIZE : MTW_CAMPAIGN_LOCALE_ZOOM_SIZE) :
                 MTW_CAMPAIGN_LOCALE_FAST_SIZE;
@@ -583,7 +712,7 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
         int selected = i == 9u ? m->options.marriage_title_fix : m->options.name_fix;
         int kind = i == 7u ? MTW_GAME_DATA_HEROES :
                    i == 8u ? MTW_GAME_DATA_NAMES : MTW_GAME_DATA_REGION_TITLES;
-        size_t max_size = i == 9u ? MTW_REGION_TITLES_SIZE : MTW_NAMES_FIXED_SIZE;
+        size_t max_size = i == 9u ? mtw_xl_titles[0].length : mtw_xl_names[1].length;
         MTW_TRY(live && mtw_record(m, live, &current, e));
         if (!current.exists)
             return mtw_fail(m, e, "unsupported_data", "Required %s is missing. Restore the original game file before installing; no character data was changed.", medieval_payload_names[i]);
@@ -632,7 +761,10 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
             }
         }
         m->payload_records[i] = baseline;
-        if (selected) {
+        if (selected && (mtw_text_record(mtw_xl_character[kind], &baseline) ||
+                         mtw_text_record(mtw_xl_character[kind] + 1, &baseline))) {
+            mtw_select_text(&m->payload_records[i], mtw_xl_character[kind] + 1);
+        } else if (selected) {
             m->payload_records[i].length = i == 7u ? MTW_HEROES_FIXED_SIZE :
                                            i == 8u ? MTW_NAMES_FIXED_SIZE : MTW_REGION_TITLES_SIZE;
             memcpy(m->payload_records[i].sha256,
@@ -672,14 +804,18 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
     }
     for (i = 0; i < 5; ++i) {
         if (!repair && typed.files[i].sidecar_created) {
-            snprintf(relative, sizeof relative, "%s.unofficial-patch.bak", medieval_payload_names[i]);
-            MTW_INSTALL(mtw_transaction_add_file(m, &t, relative, original_sources[i], e));
+            MTW_INSTALL(mtw_transaction_add_file(m, &t, typed.files[i].sidecar_relative, original_sources[i], e));
         }
-        payload_source = (m->options.terrain_fix || (i == 4u && (m->options.fast_moves_fix || m->options.zoom_fix || m->options.battle_icon_fix || m->options.credits_fix))) ?
+        payload_source = mtw_wants_runtime(m, i) ?
             mtw_path(m, m->payload_guard.canonical, medieval_payload_names[i], e) :
-            (typed.files[i].original.exists ?
+            (typed.files[i].installed.exists ?
              mtw_path(m, m->state, typed.files[i].snapshot_relative, e) : NULL);
-        MTW_INSTALL((!(m->options.terrain_fix || (i == 4u && (m->options.fast_moves_fix || m->options.zoom_fix || m->options.battle_icon_fix || m->options.credits_fix))) || payload_source) &&
+#ifdef MTW_NATIVE_PACKAGE
+        /* The original snapshot is still staged on the first installation. */
+        if (!repair && i == 3u && typed.files[i].original.exists)
+            payload_source = original_sources[i];
+#endif
+        MTW_INSTALL((!mtw_wants_runtime(m, i) || payload_source) &&
                     mtw_transaction_add_file(m, &t, medieval_payload_names[i], payload_source, e));
         raw = json_get(t.json, "actions")->last;
         {
@@ -747,7 +883,7 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
             wchar_t *live = mtw_live(m, medieval_payload_names[6], e);
             wchar_t *staged_path = mtw_path(m, t.directory, "next-campaign-text.bin", e);
             MTW_INSTALL(live && staged_path &&
-                        patch_file_read(&m->guard, live, MTW_CAMPAIGN_LOCALE_R289_FAST_ZOOM_SIZE,
+                        patch_file_read(&m->guard, live, mtw_xl_campaign[3].length,
                                         &m->memory, &before, &before_length, e) &&
                         mtw_campaign_locale_transform_options(&m->memory, (const unsigned char *)before,
                                                               before_length, m->options.fast_moves_fix,
@@ -756,7 +892,7 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
             source = staged_path;
             patch_context_free(&m->memory, before);
             patch_context_free(&m->memory, next);
-        } else if (repair && !previous->legacy && !previous->old_v2 &&
+        } else if (repair && !adopt_xl && !previous->legacy && !previous->old_v2 &&
                    !previous->old_v3 && !previous->old_v4) {
             source = mtw_path(m, m->state, previous->files[6].snapshot_relative, e);
         } else source = original_sources[6];
@@ -796,7 +932,7 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
         }
         MTW_INSTALL(live && staged_path &&
                     patch_file_read(&m->guard, live,
-                                    i == 9u ? MTW_REGION_TITLES_SIZE : MTW_NAMES_FIXED_SIZE,
+                                    i == 9u ? mtw_xl_titles[0].length : mtw_xl_names[1].length,
                                     &m->memory, &before, &before_length, e) &&
                     mtw_game_data_transform(&m->memory, (const unsigned char *)before,
                                             before_length, kind,
@@ -825,6 +961,8 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
     }
     MTW_INSTALL(mtw_installed_registry(m, &typed, &registry, &registration, e) &&
                 mtw_transaction_add_registry(m, &t, "CurrentUser", "Registry32", m->identity.registration_key, registry.json, registration, e));
+    if (rename_remover)
+        MTW_INSTALL(mtw_transaction_add_file(m, &t, previous->uninstaller_name, NULL, e));
     if (retire_legacy) MTW_INSTALL(mtw_transaction_add_file(m, &t, MEDIEVAL_STATE_NAME "/Uninstall.exe", NULL, e));
     for (i = 0; i < 5; ++i) if (retire_originals[i]) {
         snprintf(relative, sizeof relative, MEDIEVAL_STATE_NAME "/originals/%s", medieval_payload_names[i]);
@@ -852,7 +990,7 @@ static inline int mtw_retry_route(MedievalEngine *m, MedievalTransaction *t, siz
     PatchFileRecord current, after;
     PatchRegistrySnapshot registry;
     JsonValue *installed;
-    wchar_t *path = mtw_live(m, MEDIEVAL_UNINSTALL_NAME, e);
+    wchar_t *path = mtw_live(m, a->relative, e);
     if (strcmp(a->before_file.sha256, r->uninstaller_sha256))
         return mtw_fail(m, e, "receipt_invalid", "The retained uninstaller does not match the trusted receipt.");
     MTW_TRY(mtw_record(m, path, &current, e));
@@ -860,7 +998,7 @@ static inline int mtw_retry_route(MedievalEngine *m, MedievalTransaction *t, siz
         if (current.exists) {
             MedievalArchiveSource source[1];
             size_t count = 0;
-            MTW_TRY(mtw_archive_source(m, source, &count, "conflicting-uninstaller.exe", MEDIEVAL_UNINSTALL_NAME, e) &&
+            MTW_TRY(mtw_archive_source(m, source, &count, "conflicting-uninstaller.exe", a->relative, e) &&
                     mtw_archive(m, source, count, "Uninstaller changed during final cleanup", e) &&
                     mtw_record(m, path, &after, e));
             if (!patch_record_matches(&after, &current))
@@ -873,7 +1011,7 @@ static inline int mtw_retry_route(MedievalEngine *m, MedievalTransaction *t, siz
     if (!patch_record_equal(&after, &a->before_file))
         return mtw_fail(m, e, "verification_failed", "The retry uninstaller could not be verified.");
     MTW_TRY(mtw_registry_snapshot(m, "CurrentUser", "Registry32", m->identity.registration_key, &registry, e) &&
-            medieval_registry_ownership(&m->identity, &registry, r->installation_id, e) &&
+            medieval_registry_ownership(&m->identity, &registry, r->installation_id, r->uninstaller_name, e) &&
             mtw_installed_registry(m, r, &registry, &installed, e) &&
             mtw_registry_write_checked(m, "CurrentUser", "Registry32", m->identity.registration_key, &registry, installed, e));
     return mtw_verify_installed(m, r, e);
@@ -896,7 +1034,7 @@ static inline int mtw_complete_removal(MedievalEngine *m, MedievalTransaction *t
             if (!strcmp(a->name, m->identity.registration_key)) registration = a;
             continue;
         }
-        if (!strcmp(a->relative, MEDIEVAL_UNINSTALL_NAME)) { remover = a; uninstaller_index = i; }
+        if (!strcmp(a->relative, r->uninstaller_name)) { remover = a; uninstaller_index = i; }
         if (!strcmp(a->relative, MTW_RECEIPT_RELATIVE)) receipt_action = a;
         if (medieval_path_role(a->relative, &index) == 1) {
             MTW_TRY(mtw_record(m, mtw_live(m, a->relative, e), &current, e));
@@ -949,14 +1087,14 @@ static inline int mtw_complete_removal(MedievalEngine *m, MedievalTransaction *t
     MTW_CLEAN(mtw_registry_snapshot(m, "CurrentUser", "Registry32", m->identity.registration_key, &registry, e) &&
               mtw_registry_compare(m, &registry, &registration->after_registry, &equal, e));
     if (!equal) {
-        MTW_CLEAN(medieval_registry_ownership(&m->identity, &registry, r->installation_id, e) &&
+        MTW_CLEAN(medieval_registry_ownership(&m->identity, &registry, r->installation_id, r->uninstaller_name, e) &&
                   patch_registry_removed(&m->identity.registry, &m->document, &registry, &removed, e) &&
                   patch_registry_validate(&m->identity.registry, removed, &removed_registry, e) &&
                   mtw_registry_compare(m, &registry, &removed_registry, &equal, e));
         if (!equal) MTW_CLEAN(mtw_registry_write_checked(m, "CurrentUser", "Registry32", m->identity.registration_key, &registry, removed, e));
     }
     MTW_CLEAN(mtw_fault(m, "cleanup-uninstaller", e));
-    path = mtw_live(m, MEDIEVAL_UNINSTALL_NAME, e);
+    path = mtw_live(m, remover->relative, e);
     MTW_CLEAN(mtw_record(m, path, &current, e));
     if (current.exists) {
         if (!patch_record_equal(&current, &remover->after_file)) {
@@ -1007,12 +1145,21 @@ static inline int mtw_remove(MedievalEngine *m, const MedievalReceipt *receipt, 
     MTW_TRY(mtw_observe(m, e));
     if (receipt->legacy) return mtw_fail(m, e, "migration_required", "This is a legacy installation. Run the current setup once to create its root-level uninstaller and verified removal identity, then uninstall.");
     MTW_TRY(mtw_registry_snapshot(m, "CurrentUser", "Registry32", m->identity.registration_key, &registry, e) &&
-            medieval_registry_ownership(&m->identity, &registry, receipt->installation_id, e));
+            medieval_registry_ownership(&m->identity, &registry, receipt->installation_id, receipt->uninstaller_name, e));
     for (i = 0; i < medieval_receipt_file_count(receipt); ++i) {
         const MedievalFileState *f = &receipt->files[i];
         if (((i == 7u || i == 8u) && !receipt->name_fix_enabled && !receipt->old_v6) ||
             (i == 9u && !receipt->marriage_title_fix_enabled)) continue;
         MTW_TRY(mtw_relative_record(m, f->name, &current, e));
+        /* A fresh ReShade install can have replaced the patch. Do not
+           retire that new file into an archive during removal. */
+        if (i == 4u && current.exists && mtw_reshade_build(current.sha256) &&
+            !patch_record_equal(&current, &f->original))
+            return mtw_fail(m, e, "reshade_remove", "Move the new ReShade DLL aside before removing the patch.");
+        if (i >= 6u && i < MEDIEVAL_FILE_COUNT &&
+            mtw_text_record(i == 6 ? mtw_xl_campaign : mtw_xl_character[i - 7], &current) &&
+            !patch_record_equal(&current, &f->original) && !patch_record_equal(&current, &f->installed))
+            return mtw_fail(m, e, "xl_repair", "XL 3.0 was installed after the patch. Run patch setup once to keep XL, then uninstall the patch.");
         if (i == 5u && current.exists &&
             strcmp(current.sha256, f->installed.sha256) &&
             strcmp(current.sha256, f->original.sha256)) {
@@ -1039,7 +1186,7 @@ static inline int mtw_remove(MedievalEngine *m, const MedievalReceipt *receipt, 
                                        i == 9u ? "changed-DEFAULT_REGION_SPECIFIC.TXT" : f->name,
                                        f->name, e));
     }
-    uninstaller = mtw_live(m, MEDIEVAL_UNINSTALL_NAME, e);
+    uninstaller = mtw_live(m, receipt->uninstaller_name, e);
     MTW_TRY(mtw_record(m, uninstaller, &current, e));
     if (!current.exists) return mtw_fail(m, e, "uninstaller_missing", "The root uninstaller is missing. Run setup to recover the verified removal program before removing the patch.");
     if (strcmp(current.sha256, receipt->uninstaller_sha256))
@@ -1062,12 +1209,12 @@ static inline int mtw_remove(MedievalEngine *m, const MedievalReceipt *receipt, 
             mtw_fail(m, e, "receipt_invalid", "The private original for %s changed after validation. Runtime files were retained.", f->name); goto failed;
         }
         if (f->sidecar_created) {
-            snprintf(relative, sizeof relative, "%s.unofficial-patch.bak", f->name);
+            snprintf(relative, sizeof relative, "%s", f->sidecar_relative);
             MTW_REMOVE(mtw_relative_record(m, relative, &current, e));
             if (patch_record_equal(&current, &f->original)) MTW_REMOVE(mtw_transaction_add_file(m, &t, relative, NULL, e));
         }
     }
-    MTW_REMOVE(mtw_transaction_add_file(m, &t, MEDIEVAL_UNINSTALL_NAME, uninstaller, e));
+    MTW_REMOVE(mtw_transaction_add_file(m, &t, receipt->uninstaller_name, uninstaller, e));
     if (strcmp(mtw_s(json_get(json_get(t.json, "actions")->last, "after"), "sha256"), receipt->uninstaller_sha256)) {
         mtw_fail(m, e, "uninstaller_changed", "The root uninstaller changed during removal preparation. Runtime files were retained."); goto failed;
     }
@@ -1104,7 +1251,7 @@ static inline int mtw_initialize_log(MedievalEngine *m, PatchError *e) {
         mtw_fail(m, e, "invalid_request", "Guarded input paths are required before opening diagnostics."); goto done;
     }
     MTW_LOG_CHECK(patch_path_normalize(&m->memory, m->options.log, &log, e));
-    dedicated = mtw_path(m, game, "Unofficial Medieval Patch Logs", e);
+    dedicated = mtw_path(m, game, "Vundult's MTW Patch Logs", e);
     MTW_LOG_CHECK(dedicated && patch_path_equal(&m->guard.platform, log, game, &equal, e) &&
                   patch_path_under(&m->guard.platform, log, game, &under, e) &&
                   patch_path_under(&m->guard.platform, log, dedicated, &allowed, e));
@@ -1176,6 +1323,38 @@ static inline int mtw_game_closed(MedievalEngine *m, PatchError *e) {
     }
     return 1;
 }
+#ifdef MTW_NATIVE_PACKAGE
+/* Only the native proxy supports the desktop XP path. Keep the decision
+   here so the wizard, silent setup and direct engine use the same test. */
+static inline int mtw_xp_desktop(const OSVERSIONINFOEXW *os, WORD arch) {
+    return os->dwPlatformId == VER_PLATFORM_WIN32_NT &&
+        os->dwMajorVersion == 5 && os->dwMinorVersion == 1 && os->dwBuildNumber == 2600 &&
+        arch == PROCESSOR_ARCHITECTURE_INTEL && os->wServicePackMajor == 3 &&
+        os->wProductType == VER_NT_WORKSTATION &&
+        !(os->wSuiteMask & (VER_SUITE_EMBEDDEDNT | VER_SUITE_EMBEDDED_RESTRICTED));
+}
+
+static inline int mtw_native_xp(void) {
+    typedef LONG (WINAPI *RtlVersion)(OSVERSIONINFOEXW *);
+    OSVERSIONINFOEXW details = {0};
+    SYSTEM_INFO cpu;
+    typedef void (WINAPI *NativeInfo)(LPSYSTEM_INFO);
+    RtlVersion version;
+    NativeInfo info;
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    FARPROC proc = nt ? GetProcAddress(nt, "RtlGetVersion") : NULL;
+    if (!proc || GetProcAddress(nt, "wine_get_version")) return 0;
+    memcpy(&version, &proc, sizeof version);
+    details.dwOSVersionInfoSize = sizeof details;
+    if (version(&details) != 0) return 0;
+    proc = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetNativeSystemInfo");
+    if (!proc) return 0;
+    memcpy(&info, &proc, sizeof info);
+    info(&cpu);
+    return mtw_xp_desktop(&details, cpu.wProcessorArchitecture);
+}
+#endif
+
 static inline int mtw_initialize(MedievalEngine *m, PatchError *e) {
     PatchFileRecord executable;
     MtwExeVariant exe_identity;
@@ -1215,14 +1394,20 @@ static inline int mtw_initialize(MedievalEngine *m, PatchError *e) {
         if (wcscmp(enabled, L"1") || !marker.exists)
             return mtw_fail(m, e, "invalid_request", "Fault injection is restricted to explicitly marked disposable test fixtures.");
     }
-    /* The C core uses XP-capable primitives, but the present terrain payload
-       imports QueryDisplayConfig and must never be installed below Windows 7. */
+    /* The ordinary wrapper requires QueryDisplayConfig from Windows 7. */
     if (mtw_is(m->options.operation, "Install") && m->options.terrain_fix) {
         OSVERSIONINFOW os;
         memset(&os, 0, sizeof os); os.dwOSVersionInfoSize = sizeof os;
         if (!GetVersionExW(&os)) { patch_error_set(e, "platform_unsupported", "Could not verify the Terrain Movement Fix platform requirements.", GetLastError()); return 0; }
-        if ((m->options.fault && strstr(m->options.fault, "os:pre-win7")) || os.dwMajorVersion < 6 || (os.dwMajorVersion == 6 && os.dwMinorVersion < 1))
-            return mtw_fail(m, e, "platform_unsupported", "The Terrain Movement Fix requires Windows 7 or later. No runtime or registration changes were made.");
+        int supported = os.dwMajorVersion > 6 || (os.dwMajorVersion == 6 && os.dwMinorVersion >= 1);
+#ifdef MTW_NATIVE_PACKAGE
+        if (!supported) supported = mtw_native_xp();
+        const char *requirement = "Native Terrain Movement Fix requires either Windows 7 or later, or 32-bit Windows XP SP3 desktop. No runtime or registration changes were made.";
+#else
+        const char *requirement = "The Terrain Movement Fix requires Windows 7 or later. No runtime or registration changes were made.";
+#endif
+        if (!supported || (m->options.fault && strstr(m->options.fault, "os:pre-win7")))
+            return mtw_fail(m, e, "platform_unsupported", requirement);
     }
     m->state = mtw_path(m, m->guard.canonical, MEDIEVAL_STATE_NAME, e);
     MTW_TRY(m->state && m->transaction_path && medieval_identity_open(&m->identity, &m->guard, e) &&
@@ -1263,7 +1448,7 @@ static inline int mtw_initialize(MedievalEngine *m, PatchError *e) {
             return mtw_fail(m, e, "invalid_payload", "The Credits illustration payload does not match the requested selection.");
     }
     for (i = 0; i < MEDIEVAL_RUNTIME_COUNT; ++i) {
-        if (!m->options.terrain_fix && !((m->options.fast_moves_fix || m->options.zoom_fix || m->options.battle_icon_fix || m->options.credits_fix) && i == 4u)) continue;
+        if (!mtw_wants_runtime(m, i)) continue;
         const JsonValue *raw = json_get(json_get(m->payload, "files"), medieval_payload_names[i]);
         const JsonValue *length = json_get(raw, "length");
         const char *hash = medieval_string(raw, "sha256", 0, e);
@@ -1275,6 +1460,15 @@ static inline int mtw_initialize(MedievalEngine *m, PatchError *e) {
         MTW_TRY(path && patch_file_record(&m->payload_guard, path, &actual, e));
         if (!actual.exists || strcmp(actual.sha256, hash) || actual.length != (uint64_t)length->number)
             return mtw_fail(m, e, "invalid_payload", "Embedded payload verification failed for %s.", medieval_payload_names[i]);
+#ifdef MTW_NATIVE_PACKAGE
+        if (m->options.terrain_fix) {
+            unsigned index = m->options.fast_moves_fix + m->options.battle_icon_fix * 2u +
+                m->options.zoom_fix * 4u + m->options.credits_fix * 8u;
+            if (index >= 16 || strcmp(actual.sha256, native_proxies[index].hash) ||
+                actual.length != native_proxies[index].length)
+                return mtw_fail(m, e, "invalid_payload", "The native Terrain proxy does not match the selection.");
+        }
+#endif
         m->payload_records[i] = actual;
     }
     if (executable.exists) {
@@ -1299,7 +1493,7 @@ static inline int mtw_initialize(MedievalEngine *m, PatchError *e) {
         m->payload_records[5].length = desired_exe->file_length;
         memcpy(m->payload_records[5].sha256, desired_exe->sha256, 65);
     }
-    return (!m->options.terrain_fix ||
+    return (!mtw_wants_runtime(m, 3) ||
             mtw_config_check(m, &m->payload_guard, mtw_path(m, m->payload_guard.canonical, "dgVoodoo.conf", e), e)) &&
            mtw_initialize_log(m, e) && mtw_log(m, m->options.operation, e);
 }
@@ -1383,6 +1577,7 @@ static inline int medieval_run(const MedievalOptions *options, MedievalOutcome *
     }
     if (!(mtw_is(options->operation, "Restore") && recovered) && !(mtw_is(options->operation, "Inspect") && pending))
         if (!mtw_read_receipt(&m, &receipt, &present, e)) goto done;
+    if (!pending && !mtw_is(options->operation, "Restore") && !mtw_check_campaign_files(&m, e)) goto done;
     if (mtw_is(options->operation, "Inspect")) {
         if (pending) mode = "recovery-pending";
         else if (present) mode = receipt.preinstall_mode;
@@ -1397,7 +1592,9 @@ static inline int medieval_run(const MedievalOptions *options, MedievalOutcome *
            Completed removal is a fresh installation even when unknown metadata
            retained its restored receipt: use the recommended Credits default.
            Historical installed receipts missing a choice still mean OFF. */
-        if (!mtw_boolean(&m.document, result, "credits_flash_fix_enabled",
+        if (!mtw_number(&m.document, result, "installed_options",
+                        present || pending ? receipt.installed_options : 0, e) ||
+            !mtw_boolean(&m.document, result, "credits_flash_fix_enabled",
                          present || pending ? receipt.credits_fix_enabled : 1, e) ||
             !mtw_boolean(&m.document, result, "key_fix_enabled",
                          present || pending ? receipt.key_fix_enabled : 0, e) ||

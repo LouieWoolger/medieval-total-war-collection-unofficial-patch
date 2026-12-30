@@ -16,7 +16,7 @@ def test_marriage_titles_share_the_name_and_title_choice() -> None:
 
     assert product["name_component_name"] == "Name and Title Fix"
     assert "marriage_title_component_name" not in product
-    assert installer.count('"${PRODUCT_NAME_COMPONENT_NAME}"') >= 2
+    assert "PRODUCT_NAME_COMPONENT_NAME" not in installer
     assert "MarriageTitleCheck" not in installer
     assert "MarriageTitleSelected" not in installer
     assert "PRODUCT_MARRIAGE_TITLE_COMPONENT_NAME" not in installer
@@ -29,15 +29,13 @@ def test_marriage_titles_share_the_name_and_title_choice() -> None:
     assert 'mtw_boolean(d, receipt, "marriage_title_fix_enabled", m->options.marriage_title_fix, e)' in lifecycle
 
 
-def test_name_preview_explains_the_included_letter_fix() -> None:
+def test_name_and_letter_fix_has_no_separate_installer_preview() -> None:
     installer = (ROOT / "installer.nsi").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert 'File /oname=name-and-title.bmp' in installer
-    assert '${NSD_OnClick} $NameCheck PreviewName' in installer
-    assert '!insertmacro CHECK_PREVIEW_HOVER $NameCheck "name"' in installer
-    assert '!insertmacro CHECK_PREVIEW_FOCUS $NameCheck "name"' in installer
+    assert 'File /oname=name-and-title.bmp' not in installer
+    assert 'PreviewName' not in installer
     description = 'Corrects Sicilian and Welsh character names and titles, and faction titles in marriage letters.'
-    assert description in installer
-    assert description in readme
+    assert description not in installer
+    assert "Sicilian and Welsh names and titles are corrected, along with faction titles in marriage letters." in readme
     assert "PreviewMarriageTitle" not in installer
     assert 'File /oname=marriage-letter-title.bmp' not in installer

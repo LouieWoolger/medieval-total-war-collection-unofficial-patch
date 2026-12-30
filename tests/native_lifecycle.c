@@ -81,7 +81,7 @@ int wmain(int argc, wchar_t **argv) {
         _snwprintf(trigger, 32768, L"%ls\\dgVoodoo_D3D9.dll", argv[2]);
         trigger_exists = !strcmp(options.operation, "Install");
     } else if (!wcscmp(argv[5], L"removed")) {
-        _snwprintf(trigger, 32768, L"%ls\\Uninstall Unofficial Medieval Patch.exe", argv[2]);
+        _snwprintf(trigger, 32768, L"%ls\\Uninstall Vundult's MTW Patch.exe", argv[2]);
         trigger_exists = 0;
     } else if (!wcscmp(argv[5], L"flush")) {
         _snwprintf(flush_target, 32768, L"%ls\\dgVoodoo.conf", argv[2]);

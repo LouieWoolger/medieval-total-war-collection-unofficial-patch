@@ -12,7 +12,7 @@ ASSETS = ROOT / "assets"
 EXPECTED_ASSETS = {
     "compatibility.bmp": (
         388854,
-        "E735AB2EDBE15A88D3E2A7A1EED19188EB97B2A6A1640C2ED61F5129A87F896E",
+        "29279F06644C3B38342E5390C4761E940B9A8810EF88040B46D1A126B32559B1",
     ),
     "campaign-scrolling.bmp": (
         388854,
@@ -40,7 +40,7 @@ EXPECTED_ASSETS = {
     ),
     "fast-computer-moves.bmp": (
         388854,
-        "223B10F33D0033FC91E395DD1D0E06397942F1C28A7CE32424EF68CAFDB679DE",
+        "1C00662225E22287C0CFA09E8C8EC98D7EF964E27DD262F086D8272A4D05CA85",
     ),
     "unit-balance.bmp": (
         388854,
@@ -48,7 +48,7 @@ EXPECTED_ASSETS = {
     ),
     "campaign-zoom-option.bmp": (
         388854,
-        "8D17FB8F0998961AC086E48398B8A5098EC8EF9E4FEE2EB65836F54298A941E9",
+        "1DC9708F168B705C8E2B26E656A72BE9AE47CF2968869DDF416BAD5B39C9909A",
     ),
     "credits-illustration.bmp": (
         388854,
@@ -74,13 +74,17 @@ EXPECTED_ASSETS = {
         11702,
         "79D236EA901262ECF7B46E96DC33304AE26E85A9691F4BED85AA79FD23E698D1",
     ),
+    "Hammer-Seal.ico": (
+        369424,
+        "45260893CC51BA0861093CA55323DDB2D17C95125BF1A33EF0D9FC2E8BB2AE19",
+    ),
     "medieval.ico": (
         2238,
         "9F8C14E996EFA4C3A002BB7299C117E27E65ED1205B245FC2D93C9531F5D94AC",
     ),
     "welcome-finish.bmp": (
         154542,
-        "C3EC1D0E4D078113FFF722F2EA14DEBFBF34342A00B12C2A08B1E7445FC6A7DE",
+        "8E60C7558277F22E6B308EAAE80D973BC49324F7F9CA566B45C4451ADC3EDEFC",
     ),
 }
 
@@ -133,7 +137,13 @@ def test_nsis_bitmaps_have_exact_dimensions_and_format() -> None:
 
 
 def test_installer_icon_is_exact() -> None:
-    path = ASSETS / "medieval.ico"
+    path = ASSETS / "Hammer-Seal.ico"
     with Image.open(path) as image:
         assert (32, 32) in set(image.info.get("sizes", []))
         assert image.format == "ICO"
+
+
+def test_installer_and_uninstaller_share_the_hammer_seal() -> None:
+    script = (ROOT / "installer.nsi").read_text(encoding="utf-8")
+    assert r'!define MUI_ICON "${SOURCE_DIR}\assets\Hammer-Seal.ico"' in script
+    assert '!define MUI_UNICON "${MUI_ICON}"' in script

@@ -35,18 +35,23 @@ XP_RUNTIME_IMPORTS = {
         CryptGetHashParam CryptHashData CryptReleaseContext RegCloseKey
         RegCreateKeyExW RegOpenKeyExW RegQueryValueExW RegSetValueExW""".split()),
     "kernel32.dll": set("""CloseHandle CreateFileW CreateToolhelp32Snapshot
-        DeleteCriticalSection EnterCriticalSection FlushInstructionCache FreeLibrary
-        GetCurrentProcess GetCurrentProcessId GetCurrentThreadId GetFileSizeEx
+        DeleteCriticalSection EnterCriticalSection FindClose FindFirstFileA
+        FlushInstructionCache FreeLibrary
+        GetCurrentProcess GetCurrentProcessId GetCurrentThreadId GetFileSizeEx GetFileInformationByHandle
         GetLastError GetModuleFileNameW GetModuleHandleA GetModuleHandleW GetProcAddress
-        GetSystemDirectoryW GetThreadContext HeapAlloc HeapCreate HeapDestroy HeapFree
+        lstrcmpiW GetProcessHeap
+        GetSystemDirectoryW GetThreadContext GetTickCount HeapAlloc HeapCreate HeapDestroy HeapFree
         HeapReAlloc InitializeCriticalSection LeaveCriticalSection LoadLibraryA LoadLibraryW
         OpenThread OutputDebugStringA QueryPerformanceCounter QueryPerformanceFrequency
-        ReadFile ReadProcessMemory ResumeThread SetThreadContext Sleep SuspendThread
+        ReadFile ReadProcessMemory ResumeThread SetThreadContext SetWaitableTimer Sleep SuspendThread
         Thread32First Thread32Next TlsGetValue VirtualAlloc VirtualFree VirtualProtect
-        VirtualQuery WriteProcessMemory""".split()),
-    "user32.dll": {"GetForegroundWindow", "GetWindowThreadProcessId"},
+        VirtualQuery WaitForSingleObject WriteProcessMemory""".split()),
+    "user32.dll": {"GetAsyncKeyState", "GetClientRect", "GetDoubleClickTime", "GetForegroundWindow", "GetWindowThreadProcessId", "IsIconic",
+                   "EnumDisplayDevicesW", "EnumDisplaySettingsW", "GetMonitorInfoW", "MonitorFromWindow", "ClientToScreen",
+                   "GetCursorPos", "SetCursorPos", "ScreenToClient"},
     "msvcrt.dll": set("""__p__iob _amsg_exit _initterm _lock _unlock abort calloc
-        fprintf free memcmp memcpy memset realloc strcmp strlen strncmp vfprintf wcsrchr""".split()),
+        fprintf free memcmp memcpy memset realloc strcmp strlen strncmp vfprintf wcsrchr
+        _wcsnicmp wcslen wcsncmp wcscat wcschr""".split()),
 }
 
 

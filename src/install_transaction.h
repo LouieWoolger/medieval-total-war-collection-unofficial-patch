@@ -48,7 +48,7 @@ typedef struct {
     wchar_t *state, *transaction_path;
     JsonValue *payload, *warnings;
     PatchFileRecord payload_records[MEDIEVAL_FILE_COUNT], receipt_record;
-    MedievalObservation observations[3 * MEDIEVAL_FILE_COUNT + 3];
+    MedievalObservation observations[3 * MEDIEVAL_FILE_COUNT + 4];
     size_t observation_count;
     char *recovery_archive;
 } MedievalEngine;
@@ -244,9 +244,13 @@ static inline int mtw_observe(MedievalEngine *m, PatchError *e) {
         o->path = mtw_live(m, relative, e);
         MTW_TRY(mtw_record(m, o->path, &o->record, e));
     }
-    for (i = 0; i < 3; ++i) {
+    static const char *const metadata[] = {
+        MTW_RECEIPT_RELATIVE, MEDIEVAL_STATE_NAME "/Uninstall.exe",
+        MEDIEVAL_UNINSTALL_NAME, MEDIEVAL_PREVIOUS_UNINSTALL_NAME
+    };
+    for (i = 0; i < sizeof metadata / sizeof metadata[0]; ++i) {
         MedievalObservation *o = &m->observations[m->observation_count++];
-        o->path = mtw_live(m, i == 0 ? MTW_RECEIPT_RELATIVE : i == 1 ? MEDIEVAL_STATE_NAME "/Uninstall.exe" : MEDIEVAL_UNINSTALL_NAME, e);
+        o->path = mtw_live(m, metadata[i], e);
         MTW_TRY(mtw_record(m, o->path, &o->record, e));
     }
     if (m->have_receipt_record)
@@ -412,6 +416,7 @@ static inline int mtw_receipt_bound(MedievalEngine *m, const MedievalReceipt *ac
         actual->old_v7 != retained->old_v7 ||
         medieval_receipt_file_count(actual) != medieval_receipt_file_count(retained) ||
         strcmp(actual->installation_id, retained->installation_id) || strcmp(actual->status, status) ||
+        strcmp(actual->uninstaller_name, retained->uninstaller_name) ||
         strcmp(actual->uninstaller_sha256, retained->uninstaller_sha256) ||
         strcmp(actual->preinstall_mode, retained->preinstall_mode) ||
         strcmp(actual->installer_version, retained->installer_version))
@@ -520,6 +525,23 @@ static inline int mtw_staged_receipt(MedievalEngine *m, MedievalTransaction *t, 
         PatchFileRecord actual;
         wchar_t *p;
         if (a->is_registry || strcmp(a->relative, MTW_RECEIPT_RELATIVE)) continue;
+        if (!terminal && mtw_is(t->typed.operation, "install") &&
+            mtw_is(t->typed.receipt.uninstaller_name, MEDIEVAL_UNINSTALL_NAME)) {
+            for (size_t k = 0; k < t->typed.count; ++k) {
+                const MedievalAction *old = &t->typed.actions[k];
+                if (old->is_registry || strcmp(old->relative, MEDIEVAL_PREVIOUS_UNINSTALL_NAME)) continue;
+                p = mtw_staged(m, t, "before", i, e);
+                if (!a->before_file.exists)
+                    return mtw_fail(m, e, "receipt_invalid", "Uninstaller migration requires a previous receipt.");
+                MTW_TRY(p && mtw_read_json(m, &m->guard, p, &raw, &actual, e) &&
+                        medieval_receipt_validate(&m->document, raw, &m->identity, 1, &staged, e));
+                if (!patch_record_equal(&actual, &a->before_file) || staged.legacy ||
+                    strcmp(staged.status, "installed") || strcmp(staged.installation_id, t->typed.installation_id) ||
+                    strcmp(staged.uninstaller_name, old->relative) ||
+                    strcmp(staged.uninstaller_sha256, old->before_file.sha256))
+                    return mtw_fail(m, e, "receipt_invalid", "The previous receipt does not own this uninstaller.");
+            }
+        }
         p = mtw_staged(m, t, "after", i, e);
         MTW_TRY(mtw_record(m, p, &actual, e));
         if (!actual.exists && terminal) {
@@ -569,6 +591,29 @@ static inline int mtw_transaction_save(MedievalEngine *m, MedievalTransaction *t
 }
 static inline int mtw_transaction_publish(MedievalEngine *m, MedievalTransaction *t, PatchError *e) {
     MTW_TRY(mtw_transaction_save(m, t, e) && mtw_transaction_validate(m, t, e));
+    /* Check the same access as replace/delete while everything is still
+       staged. Retry short-lived sharing conflicts here. Commit still checks
+       every identity and takes its own handles to cover later changes. */
+    for (size_t i = 0; i < t->typed.count; ++i) {
+        const MedievalAction *a = &t->typed.actions[i];
+        if (a->is_registry || !a->before_file.exists ||
+            patch_record_equal(&a->before_file, &a->after_file)) continue;
+        wchar_t *path = mtw_live(m, a->relative, e);
+        MTW_TRY(path);
+        for (int attempt = 0; ; ++attempt) {
+            PatchError probe = {0};
+            HANDLE file;
+            if (patch_open_file(&m->guard, path, GENERIC_READ | DELETE, 0, &file, &probe)) {
+                CloseHandle(file);
+                break;
+            }
+            if (attempt == 2 || (probe.win32 != ERROR_SHARING_VIOLATION && probe.win32 != ERROR_LOCK_VIOLATION)) {
+                *e = probe;
+                return 0;
+            }
+            Sleep(100);
+        }
+    }
     MTW_TRY(patch_guard_rename_directory(&m->guard, t->directory, m->transaction_path, e));
     t->directory = m->transaction_path;
     t->published = 1;
@@ -729,7 +774,7 @@ static inline int mtw_transaction_clear(MedievalEngine *m, MedievalTransaction *
             mtw_unknown_children(m, t->directory, 2, &unknown, e));
     if (unknown) {
         MTW_TRY(mtw_guid(id, e));
-        snprintf(relative, sizeof relative, "Unofficial Medieval Patch Recovery - transaction - %s", id);
+        snprintf(relative, sizeof relative, "Vundult's MTW Patch Recovery - transaction - %s", id);
         path = mtw_path(m, m->guard.canonical, relative, e);
         MTW_TRY(path && patch_guard_rename_directory(&m->guard, t->directory, path, e));
         MTW_TRY(mtw_warning(m, "Unrecognized transaction content was retained in a recovery directory.", e));

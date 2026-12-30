@@ -1,6 +1,6 @@
-"""Reproducibly build all 15 feature-only PE32 proxies for the XP SP3 API surface.
+"""Build the feature-only proxies or the opt-in native Terrain variants.
 
-Outputs and compiler scratch are external. No Terrain implementation is linked.
+Outputs and compiler scratch are external. Only --terrain links native Terrain.
 The current-Windows smoke checks forwarding and an unsupported-host no-op; it
 does not establish execution on XP or correctness of game-specific hooks.
 """
@@ -30,7 +30,7 @@ RUNTIME_SOURCES = (
 )
 
 
-def build(output: Path, clang: Path, gcc: Path, verify_packaged: bool) -> dict:
+def build(output: Path, clang: Path, gcc: Path, verify_packaged: bool, terrain: bool = False) -> dict:
     output = output.resolve()
     if output.is_relative_to(ROOT):
         raise ValueError("Feature runtime build output must be outside the source checkout.")
@@ -70,14 +70,26 @@ def build(output: Path, clang: Path, gcc: Path, verify_packaged: bool) -> dict:
     common = [clang, *flags, "--sysroot=" + str(sysroot), "-B", gcc.parent,
               "-ffile-prefix-map=" + str(ROOT) + "=.", "-fmacro-prefix-map=" + str(ROOT) + "=."]
     objects = {}
-    for relative in RUNTIME_SOURCES:
+    sources_to_build = list(RUNTIME_SOURCES)
+    if terrain:
+        common.append("-DMTW_NATIVE_TERRAIN=1")
+        sources_to_build.append("vendor/r185/source/native_terrain.c")
+    for relative in sources_to_build:
         path = ROOT / relative
         target = output / "objects" / (path.stem + ".o")
         vendor_flags = ["-Wno-unused-parameter"] if "/minhook/" in relative else []
         run([*common, *vendor_flags, "-c", path, "-o", target], path.stem + "-compile")
         objects[path.stem] = target
     variants = []
-    for name, (fast, icon, zoom, credits) in FEATURE_VARIANTS.items():
+    choices = FEATURE_VARIANTS
+    if terrain:
+        choices = {}
+        for key in range(16):
+            fast, icon, zoom, credits = [(key >> bit) & 1 for bit in range(4)]
+            name = ("scroll-sprite-off" + "-fast" * fast + "-icon-off" * (1-icon)
+                    + "-zoom" * zoom + "-credits" * credits)
+            choices[name] = (fast, icon, zoom, credits)
+    for name, (fast, icon, zoom, credits) in choices.items():
         bridge = output / "objects" / (name + ".o")
         definitions = [f"-DMTW_ENABLE_FAST_MOVES={fast}", f"-DMTW_ENABLE_BATTLE_ICON_FIX={icon}",
                        f"-DMTW_ENABLE_ZOOM={zoom}", f"-DMTW_ENABLE_CREDITS_FLASH_FIX={credits}"]
@@ -88,7 +100,9 @@ def build(output: Path, clang: Path, gcc: Path, verify_packaged: bool) -> dict:
             link_objects += [objects[key] for key in ("campaign_fast_moves", "buffer", "hook", "trampoline", "hde32")]
         if icon:
             link_objects.append(objects["battle_icon_atlas_fix"])
-        if credits:
+        if terrain:
+            link_objects.append(objects["native_terrain"])
+        if credits or terrain:
             link_objects.append(objects["credits_flash_fix"])
         binary = output / "payloads" / f"D3D9-{name}.dll"
         run([clang, "--target=i686-w64-windows-gnu", "--sysroot=" + str(sysroot), "-B", gcc.parent,
@@ -98,7 +112,7 @@ def build(output: Path, clang: Path, gcc: Path, verify_packaged: bool) -> dict:
         record = file_record(binary)
         if verify_packaged and record != file_record(ROOT / "vendor/runtime" / binary.name):
             raise ValueError(f"Feature source build differs from packaged DLL: {name}")
-        variants.append({"name": name, "filename": binary.name, "terrain": False,
+        variants.append({"name": name, "filename": binary.name, "terrain": terrain,
                          "fast": bool(fast), "icon": bool(icon), "zoom": bool(zoom), "credits": bool(credits),
                          **record, "platform": audit_feature_proxy(binary.read_bytes())})
     smoke = output / "factory_smoke.exe"
@@ -108,7 +122,7 @@ def build(output: Path, clang: Path, gcc: Path, verify_packaged: bool) -> dict:
     for variant in variants:
         run([smoke, output / "payloads" / variant["filename"]], variant["name"] + "-smoke")
         variant["factory_smoke_exit"] = 0
-    sources = set(RUNTIME_SOURCES) | {
+    sources = set(sources_to_build) | {
         "tools/build-feature-payloads.py", "tools/runtime_platform.py", "tests/native_feature_proxy_smoke.c",
         "include/mtw_exe_variants.h", "vendor/r185/source/campaign_fast_moves_core.h",
         "vendor/r185/source/campaign_fast_moves_proxy.c", "vendor/r185/source/combined_proxy.def",
@@ -117,6 +131,13 @@ def build(output: Path, clang: Path, gcc: Path, verify_packaged: bool) -> dict:
     }
     sources.update(path.relative_to(ROOT).as_posix() for path in
                    (ROOT / "vendor/dust-fidelity/minhook").rglob("*.h"))
+    if terrain:
+        sources.update(("vendor/r185/source/terrain_sample.h", "vendor/r185/source/terrain_sample.hlsl", "vendor/r185/source/terrain_geometry.h",
+                        "vendor/r185/source/terrain_particles.h",
+                        "vendor/r185/source/terrain_queue.h",
+                        "vendor/r185/source/terrain_timing.h",
+                        "vendor/r185/source/terrain_display.h",
+                        "vendor/r185/source/terrain_bar.h"))
     headers = {}
     for path in sorted(included_headers):
         if path.is_relative_to(ROOT):
@@ -165,12 +186,42 @@ def build(output: Path, clang: Path, gcc: Path, verify_packaged: bool) -> dict:
               "linker": {"filename": linker.name, **file_record(linker)}, "libraries": libraries,
               "compiler_support": support, "compiler_system_dependencies": sorted(system_dependencies),
               "header_inputs": headers,
-              "compile_flags": flags, "link_flags": ["-shared", "-static-libgcc", "--subsystem,windows:5.1", "--no-insert-timestamp"],
+              "compile_flags": flags + (["-DMTW_NATIVE_TERRAIN=1"] if terrain else []), "link_flags": ["-shared", "-static-libgcc", "--subsystem,windows:5.1", "--no-insert-timestamp"],
               "source_inputs": {name: file_record(ROOT / name) for name in sorted(sources)},
               "factory_smoke": {**file_record(smoke), "operating_system": "current Windows host",
                                 "xp_execution": "not-run", "gameplay": "not-run"}, "variants": variants}
+    if terrain:
+        report["schema"] = "mtw-native-terrain-build-v1"
+        write_native_descriptors(output, variants)
     (output / "feature-build-manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
+
+
+def write_native_descriptors(output, variants):
+    """Generate the exact install set and its receipt allowlist together."""
+    rows = []
+    for item in variants:
+        filename = "payload-manifest-" + item["name"] + ".json"
+        descriptor = {
+            "schema": "unofficial-medieval-total-war-patch-payload-v1",
+            "component": "Terrain Movement Fix",
+            "runtime_identity": "native-terrain-experiment-3",
+            "target_executable": {"name": "Medieval_TW.exe",
+                "sha256": "23724B034F8C97094CECD5560F053864A475A88ADAD077C046B2BEB79331ACE5"},
+            "files": {"D3D9.dll": {k: item[k] for k in ("length", "sha256")}},
+            "locked_settings": None,
+            "scroll_fix_enabled": False, "sprite_fix_enabled": False,
+            "fast_moves_fix_enabled": item["fast"],
+            "battle_icon_fix_enabled": item["icon"],
+            "zoom_fix_enabled": item["zoom"], "credits_flash_fix_enabled": item["credits"],
+        }
+        (output / "payloads" / filename).write_text(json.dumps(descriptor, indent=2) + "\n", encoding="utf8")
+        rows.append('    {"%s", %du},' % (item["sha256"], item["length"]))
+    if len(set(rows)) != 16:
+        raise ValueError("Each Terrain selection requires its own proxy")
+    header = "/* Generated by build-feature-payloads.py, ordered by fast/icon/zoom/credits bits. */\n"
+    header += "static const struct {const char *hash; size_t length;} native_proxies[16] = {\n"
+    (output / "native_proxies.h").write_text(header + "\n".join(rows) + "\n};\n", encoding="ascii")
 
 
 def main() -> None:
@@ -179,9 +230,10 @@ def main() -> None:
     parser.add_argument("--clang", type=Path, default=Path(shutil.which("clang.exe") or r"C:\Program Files\LLVM\bin\clang.exe"))
     parser.add_argument("--gcc", type=Path, default=Path(os.environ.get("MTW_CC") or shutil.which("i686-w64-mingw32-gcc.exe") or r"C:\msys64\mingw32\bin\i686-w64-mingw32-gcc.exe"))
     parser.add_argument("--verify-packaged", action="store_true")
+    parser.add_argument("--terrain", action="store_true")
     args = parser.parse_args()
-    report = build(args.output, args.clang.resolve(), args.gcc.resolve(), args.verify_packaged)
-    print(f"Built and import-audited {len(report['variants'])} PE32 feature proxies; current-Windows factory smoke passed. XP execution not run.")
+    report = build(args.output, args.clang.resolve(), args.gcc.resolve(), args.verify_packaged, args.terrain)
+    print(f"Built and import-audited {len(report['variants'])} PE32 proxies; current-Windows factory smoke passed. XP execution not run.")
 
 
 if __name__ == "__main__":

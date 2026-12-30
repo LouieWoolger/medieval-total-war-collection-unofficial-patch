@@ -17,7 +17,7 @@ from test_game_data_patch import (
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
 DIST = Path(os.environ.get("MTW_RELEASE_DIRECTORY", str(ROOT / "dist")))
-INSTALLER = DIST / "Unofficial Medieval Total War Collection Patch.exe"
+INSTALLER = DIST / "Vundult's MTW Patch.exe"
 LEGACY_UNRELEASED_INSTALLER = DIST / "Unofficial Medieval Total War Patch.exe"
 
 
@@ -220,10 +220,9 @@ def test_release_manifest_and_checksums_match_dist() -> None:
     assert manifest["credits_illustration"]["independent_proxy"] is True
     assert len(manifest["credits_illustration"]["runtime_variants"]) == 16
     assert manifest["keybinding_customisation"] == {
-        "optional": True,
-        "default_installer_selection": False,
+        "optional": False,
+        "default_installer_selection": True,
         "independent_direct_executable_fix": True,
-        "preview": "keybinding-customisation.bmp",
         "shipped_game_executable": False,
     }
     assert manifest["runtime"]["dgvoodoo_version"] == "2.87.5"
@@ -264,8 +263,8 @@ def version_strings(path: Path) -> dict[str, str]:
 
 def test_installer_pe_metadata_is_complete() -> None:
     values = version_strings(INSTALLER)
-    assert values["ProductName"] == "Unofficial Medieval: Total War Collection Patch"
-    assert values["FileDescription"] == "Unofficial Medieval: Total War Collection Patch Setup"
+    assert values["ProductName"] == "Vundult's M:TW Patch"
+    assert values["FileDescription"] == "Vundult's M:TW Patch Setup"
     assert values["CompanyName"] == "Louie Woolger"
     assert values["FileVersion"] == values["ProductVersion"] == PRODUCT["version"]
     assert values["LegalCopyright"] == "Copyright 2026 Louie Woolger"
@@ -298,17 +297,15 @@ def test_embedded_archive_contains_only_declared_runtime_and_ui_material() -> No
         "payload-scroll-sprite-off-icon-off-zoom\\d3d9.dll",
         "payload-scroll-sprite-off-fast-icon-off-zoom\\d3d9.dll",
         "compatibility.bmp",
-        "campaign-scrolling.bmp",
-        "character-parchment.bmp",
-        "name-and-title.bmp",
-        "sprite-clipping.bmp",
-        "campaign-tutorial-resolution.bmp",
         "fast-computer-moves.bmp",
         "unit-balance.bmp",
         "campaign-zoom-option.bmp",
-        "keybinding-customisation.bmp",
     ):
         assert required in lowered
+    for unused in ("campaign-scrolling.bmp", "character-parchment.bmp", "name-and-title.bmp",
+                   "sprite-clipping.bmp", "campaign-tutorial-resolution.bmp", "battle-unit-icons.bmp",
+                   "credits-illustration.bmp", "keybinding-customisation.bmp"):
+        assert unused not in lowered
     assert "payload-scroll-off\\" not in lowered
     for forbidden in ("medieval_tw.exe", "medieval.cfg", "~tmp.vrp", ".pdb", ".vrp", "worklog", "capture", ".ps1", ".cs", "powershell"):
         assert forbidden not in lowered
@@ -422,7 +419,7 @@ def test_setup_and_uninstaller_embed_exact_selfcontained_native_helper(tmp_path:
     subprocess.run([seven_zip, "x", str(INSTALLER), "-o" + str(setup_root), "-y"],
                    capture_output=True, text=True, check=True, timeout=60)
     plugins = setup_root / "$PLUGINSDIR"
-    uninstaller = plugins / "Uninstall Unofficial Medieval Patch.exe"
+    uninstaller = plugins / "Uninstall Vundult's MTW Patch.exe"
     uninstaller_versions = version_strings(uninstaller)
     assert uninstaller_versions["FileVersion"] == uninstaller_versions["ProductVersion"] == PRODUCT["version"]
     removal_root = tmp_path / "removal"

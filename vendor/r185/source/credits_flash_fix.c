@@ -259,3 +259,15 @@ int mtw_credits_flash_install_once(void) {
     return credits_installed;
 }
 #endif
+
+#ifdef MTW_NATIVE_TERRAIN
+/* Share exactly the same base, PE and known-EXE checks with Terrain. */
+int mtw_kit_match(const wchar_t *path,const char *sha) {
+    char actual[65];
+    size_t length;
+    return hash_game_file(path,actual,&length) && !strcmp(sha,actual);
+}
+int mtw_verified_terrain_host(void) {
+    return supported_image((uintptr_t)GetModuleHandleW(NULL));
+}
+#endif

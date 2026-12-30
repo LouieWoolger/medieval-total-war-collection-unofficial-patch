@@ -1,6 +1,7 @@
 /* Native Medieval lifecycle entry point. Copyright Louie Woolger.
    GPL-3.0; see LICENSE. The production package switches to this in Task 5. */
 #include "lifecycle.h"
+#include "player_feedback.h"
 
 static int medieval_version_valid(const char *s) {
     unsigned part;
@@ -143,6 +144,11 @@ int wmain(int argc, wchar_t **argv) {
     int exit_code, emitted = 0;
     SetDllDirectoryW(L"");
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+#ifdef MTW_NATIVE_PACKAGE
+    /* Read-only probe for legacy setup hosts. No target or option changes. */
+    if (argc == 2 && !wcscmp(argv[1], L"--probe-xp-terrain"))
+        return mtw_native_xp() ? 0 : 2;
+#endif
     if (medieval_options_parse(&arguments, argc, argv, &options, &error)) medieval_run(&options, &outcome, &error);
     else medieval_failure_result(&outcome, &options, &error, "", &formatting);
     exit_code = outcome.exit_code;
@@ -152,7 +158,7 @@ int wmain(int argc, wchar_t **argv) {
         const char *message;
         if (exit_code) message = outcome.detail[0] ? outcome.detail : error.message ? error.message : "The operation could not complete.";
         else if (mtw_is(options.operation, "Install")) message = "Installed and verified the Terrain Movement Fix, recovery state and uninstaller.";
-        else if (mtw_is(options.operation, "Restore")) message = "Unofficial patch removal completed. Your game and personal content are kept.";
+        else if (mtw_is(options.operation, "Restore")) message = MEDIEVAL_PRODUCT_NAME " removal completed. Your game and personal content are kept.";
         else if (mtw_is(mtw_s(outcome.result, "mode"), "recovery-pending")) message = "Recovery metadata validated. Setup will recover the interrupted operation before continuing.";
         else message = "Supported Medieval: Total War folder. Runtime and installation checks completed.";
         emitted = patch_diagnostics_printf(&output, "%s\n", message);
@@ -161,12 +167,21 @@ int wmain(int argc, wchar_t **argv) {
         if (emitted && *mtw_s(outcome.result, "recovery_file"))
             emitted = patch_diagnostics_printf(&output, "Preserved original: %s\n", mtw_s(outcome.result, "recovery_file"));
         if (emitted && !exit_code && mtw_is(options.operation, "Inspect")) {
+            const JsonValue *choices = json_get(outcome.result, "installed_options");
             const JsonValue *credits = json_get(outcome.result, "credits_flash_fix_enabled");
             const JsonValue *key = json_get(outcome.result, "key_fix_enabled");
-            if (credits && key && credits->type == JSON_BOOL && key->type == JSON_BOOL)
+            if (choices && choices->type == JSON_NUMBER)
+                emitted = patch_diagnostics_printf(&output, "OPTIONS %d\n", (int)choices->number);
+            if (emitted && credits && key && credits->type == JSON_BOOL && key->type == JSON_BOOL)
                 emitted = patch_diagnostics_printf(&output,
                     "credits_preference=%d key_preference=%d\n",
                     credits->boolean ? 1 : 0, key->boolean ? 1 : 0);
+        }
+        if (emitted && exit_code) {
+            int retry;
+            const char *action = mtw_player_action(&error, &outcome, &retry);
+            emitted = patch_diagnostics_printf(&output, "PLAYER%d %s%s\n", retry,
+                mtw_is(outcome.rollback, "verified") ? "The changes were rolled back. " : "", action);
         }
     } else if (output_handle && output_handle != INVALID_HANDLE_VALUE && outcome.result &&
                json_write_canonical(&outcome.document, &text, &length, &formatting)) {

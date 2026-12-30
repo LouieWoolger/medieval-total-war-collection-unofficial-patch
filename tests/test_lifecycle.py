@@ -25,7 +25,7 @@ ENGINE = helper_path()
 PAYLOAD = ROOT / "vendor/runtime"
 STATE = ".unofficial-medieval-total-war-patch"
 TX = ".unofficial-medieval-total-war-patch-transaction"
-UNINSTALL = "Uninstall Unofficial Medieval Patch.exe"
+UNINSTALL = "Uninstall Vundult's MTW Patch.exe"
 PREFIX = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UnofficialMedievalPatch-"
 PRODUCT = json.loads((ROOT / "config/product.json").read_text(encoding="utf-8"))
 NAMES = tuple(json.loads((PAYLOAD / "payload-manifest.json").read_text())['files'])
@@ -784,7 +784,7 @@ def test_two_installs_repair_and_removal_stay_isolated(games):
     # each path-derived copy identity visible before the descriptive suffix.
     for game in (first, second):
         short_id = registry_key(game).rsplit("-", 1)[-1][:8]
-        assert registry(game)["DisplayName"].startswith(f"Unofficial Medieval Patch [{short_id}]")
+        assert registry(game)["DisplayName"].startswith(f"Vundult's M:TW Patch [{short_id}]")
     assert registry(first)["DisplayName"][:36] != second_entry["DisplayName"][:36]
     first_id = read_receipt(first)["installation_id"]
     installed(first)

@@ -4,10 +4,79 @@
    A typed receipt/journal borrows its document and identity. Keep all alive.
    Original/staged-file verification is separate and mandatory before mutation. */
 #include "patch_files.h"
+#include "../include/reshade_builds.h"
 #include "patch_registry.h"
 #include "direct_exe_patch.h"
 #include "campaign_locale_patch.h"
 #include "game_data_patch.h"
+#ifdef MTW_NATIVE_PACKAGE
+#include "native_proxies.h"
+#include "../include/native_c6.h"
+#include "../include/native_c14.h"
+#include "../include/native_c20.h"
+#include "../include/native_c21.h"
+#include "../include/native_c22.h"
+#include "../include/native_c23.h"
+#include "../include/native_c53.h"
+#include "../include/native_c54.h"
+#include "../include/native_c55.h"
+#include "../include/native_c56.h"
+#include "../include/native_c57.h"
+#include "../include/native_c58.h"
+#include "../include/native_c59.h"
+#include "../include/native_c60.h"
+#include "../include/native_c61.h"
+#include "../include/native_c62.h"
+#include "../include/native_c63.h"
+#include "../include/native_c64.h"
+#include "../include/native_c65.h"
+#include "../include/native_c66.h"
+#include "../include/native_c67.h"
+#include "../include/native_c68.h"
+#include "../include/native_c69.h"
+#include "../include/native_c71.h"
+#include "../include/native_c72.h"
+#include "../include/native_c73.h"
+#include "../include/native_c74.h"
+#include "../include/native_c75.h"
+#include "../include/native_c76.h"
+#include "../include/native_c77.h"
+#include "../include/native_c78.h"
+#include "../include/native_c79.h"
+#include "../include/native_c80.h"
+#include "../include/native_c87.h"
+#include "../include/native_c89.h"
+#include "../include/native_c90.h"
+#include "../include/native_c91.h"
+#include "../include/native_c95.h"
+#include "../include/native_c96.h"
+#include "../include/native_c98.h"
+#include "../include/native_c99.h"
+#include "../include/native_c100.h"
+#include "../include/native_c101.h"
+#include "../include/native_c49.h"
+#include "../include/native_c48.h"
+#include "../include/native_c47.h"
+#include "../include/native_c46.h"
+#include "../include/native_c45.h"
+#include "../include/native_c44.h"
+#include "../include/native_c43.h"
+#include "../include/native_c42.h"
+#include "../include/native_c41.h"
+#include "../include/native_c40.h"
+#include "../include/native_c35.h"
+#include "../include/native_c33.h"
+#include "../include/native_c32.h"
+#include "../include/native_c31.h"
+#include "../include/native_c30.h"
+#include "../include/native_c29.h"
+#include "../include/native_c28.h"
+#include "../include/native_c27.h"
+#include "../include/native_c26.h"
+#include "../include/native_c25.h"
+#include "../include/native_c24.h"
+#include "../include/local_r301_proxies.h"
+#endif
 #include "../include/credits_payload_hashes.h"
 #include "../include/credits_payload_previous_hashes.h"
 #include "../include/credits_payload_r288_hashes.h"
@@ -213,11 +282,12 @@ typedef struct {
     int old_v7;
     int name_fix_enabled;
     int marriage_title_fix_enabled;
+    int installed_options;
     int credits_fix_enabled;
     int key_fix_enabled;
     const JsonValue *json;
     const char *installation_id, *status, *target_directory, *installer_version, *preinstall_mode,
-        *uninstaller_sha256;
+        *uninstaller_sha256, *uninstaller_name;
     MedievalFileState files[MEDIEVAL_FILE_COUNT];
 } MedievalReceipt;
 
@@ -481,6 +551,37 @@ static inline const char *medieval_r292_proxy_hash(int terrain, int fast, int ic
     return medieval_r290_proxy_hash(terrain, fast, icon, zoom);
 }
 
+/* Wine may echo the caller's case from GetFinalPathNameByHandleW.
+   Two directories whose names differ only by case can coexist on Unix.
+   Require the recorded spelling to pass the entire guard independently
+   and to name the already pinned object. Never use it as a write path. */
+static inline int medieval_pinned_case_alias(const MedievalIdentity *identity, const char *target) {
+    PatchContext local = {0};
+    PatchGuard other = {0};
+    PatchError error = {0};
+    wchar_t *path = NULL;
+    int equal = 0;
+    local.allocator = identity->context.allocator;
+    local.memory_limit = identity->context.memory_limit;
+    int match = patch_utf8_to_wide(&local, target, strlen(target), &path, &error) &&
+                patch_path_equal(&identity->guard->platform, path, identity->guard->canonical, &equal, &error) &&
+                equal && patch_guard_open(&other, path, &error) &&
+                !strcmp(other.identity, identity->guard->identity);
+    patch_guard_close(&other);
+    patch_context_close(&local);
+    return match;
+}
+
+static inline int medieval_target_matches(const MedievalIdentity *identity, const char *target) {
+    if (!strcmp(target, identity->target)) return 1;
+#ifdef MTW_NATIVE_PACKAGE
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll && GetProcAddress(ntdll, "wine_get_version"))
+        return medieval_pinned_case_alias(identity, target);
+#endif
+    return 0;
+}
+
 static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue *value,
                                             const MedievalIdentity *identity, int allow_legacy,
                                             MedievalReceipt *out, PatchError *e) {
@@ -513,14 +614,22 @@ static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue
     target = medieval_string(value, "target_directory", 0, e);
     if (!target)
         return 0;
+    /* Receipts written before the rename omit the filename. Never use a path supplied by JSON. */
+    r.uninstaller_name = MEDIEVAL_PREVIOUS_UNINSTALL_NAME;
     if (!r.legacy) {
+        if (json_get(value, "uninstaller_filename")) {
+            const char *filename = medieval_string(value, "uninstaller_filename", 0, e);
+            if (!filename || strcmp(filename, MEDIEVAL_UNINSTALL_NAME))
+                return json_invalid(e, "Invalid removal filename.");
+            r.uninstaller_name = MEDIEVAL_UNINSTALL_NAME;
+        }
         id = medieval_string(value, "directory_identity", 0, e);
         sid = medieval_string(value, "owner_sid", 0, e);
         key = medieval_string(value, "registration_key", 0, e);
         hash = medieval_string(value, "uninstaller_sha256", 0, e);
         if (!id || !sid || !key || !hash)
             return 0;
-        if (strcmp(target, identity->target) || strcmp(id, identity->guard->identity)) {
+        if (!medieval_target_matches(identity, target) || strcmp(id, identity->guard->identity)) {
             patch_error_set(e, "installation_moved",
                             "Patch state belongs to a different directory or filesystem object.",
                             ERROR_INVALID_DATA);
@@ -581,7 +690,8 @@ static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue
         if ((existed && (strcmp(snapshot, expected) || !medieval_hash_valid(original) || length < 0)) ||
             (!existed && (*snapshot || *original || length)))
             return json_invalid(e, "Unsafe or invalid original record.");
-        if (i == 6u) strcpy(expected, "CHANGES.TXT.unofficial-patch.bak");
+        if (i == 4u && mtw_reshade_build(original)) strcpy(expected, "ReShade32.dll");
+        else if (i == 6u) strcpy(expected, "CHANGES.TXT.unofficial-patch.bak");
         else if (i == 7u) strcpy(expected, "DEFAULT_HEROES.TXT.unofficial-patch.bak");
         else if (i == 8u) strcpy(expected, "NAMES.TXT.unofficial-patch.bak");
         else if (i == 9u) strcpy(expected, "DEFAULT_REGION_SPECIFIC.TXT.unofficial-patch.bak");
@@ -602,7 +712,7 @@ static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue
         f->json = rec;
     }
     if (!r.legacy && !r.old_v2) {
-        int terrain, scroll, sprite = 0, tutorial = 0, parchment = 0, economy = 0, key = 0, name_fix = 1, marriage_title_fix = 0, fast = 0, zoom = 0, icon = 0, credits = 0, previous_fast_locale = 0, zoom_locale_valid = 0;
+        int terrain, scroll, sprite = 0, tutorial = 0, parchment = 0, economy = 0, key = 0, name_fix = 1, marriage_title_fix = 0, fast = 0, zoom = 0, icon = 0, credits = 0, previous_fast_locale = 0;
         const JsonValue *tutorial_field = json_get(value, "tutorial_fix_enabled");
         const JsonValue *parchment_field = json_get(value, "parchment_fix_enabled");
         const JsonValue *economy_field = json_get(value, "economy_fix_enabled");
@@ -654,18 +764,160 @@ static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue
         if (credits_field && !medieval_boolean(value, "credits_flash_fix_enabled", &credits, e)) return 0;
         if (zoom && !icon_field) return json_invalid(e, "A Zoom receipt needs explicit runtime selection metadata.");
         if (credits && (!icon_field || !zoom_field)) return json_invalid(e, "A Credits receipt needs explicit runtime selection metadata.");
+        /* Stable order of the three optional features in the setup protocol. */
+        r.installed_options = fast | (zoom << 1) | (economy << 2);
         r.credits_fix_enabled = credits;
         if (!r.old_v3 && !r.old_v4 && fast)
             previous_fast_locale = r.files[6].installed.length == MTW_CAMPAIGN_LOCALE_PREVIOUS_FAST_SIZE &&
                                    !strcmp(r.files[6].installed.sha256, MTW_CAMPAIGN_LOCALE_PREVIOUS_FAST_SHA256);
-        if (zoom)
-            zoom_locale_valid = mtw_campaign_locale_zoom_identity(r.files[6].installed.sha256,
-                                                                  r.files[6].installed.length, fast);
-        for (i = 0; i < MEDIEVAL_RUNTIME_COUNT; ++i)
-            if (terrain ? !r.files[i].installed.exists :
-                ((fast || icon || zoom || credits) && i == 4u ? !r.files[i].installed.exists :
-                 !patch_record_equal(&r.files[i].installed, &r.files[i].original)))
+        int native_terrain = 0, local_upgrade = 0;
+#ifdef MTW_NATIVE_PACKAGE
+        unsigned index = fast + 2u * icon + 4u * zoom + 8u * credits;
+        native_terrain = terrain && icon_field && r.files[4].installed.exists &&
+            ((!strcmp(r.files[4].installed.sha256, native_proxies[index].hash) &&
+              r.files[4].installed.length == native_proxies[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c53[index].hash) &&
+              r.files[4].installed.length == previous_native_c53[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c54[index].hash) &&
+              r.files[4].installed.length == previous_native_c54[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c55[index].hash) &&
+              r.files[4].installed.length == previous_native_c55[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c56[index].hash) &&
+              r.files[4].installed.length == previous_native_c56[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c57[index].hash) &&
+              r.files[4].installed.length == previous_native_c57[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c58[index].hash) &&
+              r.files[4].installed.length == previous_native_c58[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c59[index].hash) &&
+              r.files[4].installed.length == previous_native_c59[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c60[index].hash) &&
+              r.files[4].installed.length == previous_native_c60[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c61[index].hash) &&
+              r.files[4].installed.length == previous_native_c61[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c62[index].hash) &&
+              r.files[4].installed.length == previous_native_c62[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c63[index].hash) &&
+              r.files[4].installed.length == previous_native_c63[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c64[index].hash) &&
+              r.files[4].installed.length == previous_native_c64[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c65[index].hash) &&
+              r.files[4].installed.length == previous_native_c65[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c66[index].hash) &&
+              r.files[4].installed.length == previous_native_c66[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c67[index].hash) &&
+              r.files[4].installed.length == previous_native_c67[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c68[index].hash) &&
+              r.files[4].installed.length == previous_native_c68[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c69[index].hash) &&
+              r.files[4].installed.length == previous_native_c69[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c71[index].hash) &&
+              r.files[4].installed.length == previous_native_c71[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c72[index].hash) &&
+              r.files[4].installed.length == previous_native_c72[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c73[index].hash) &&
+              r.files[4].installed.length == previous_native_c73[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c74[index].hash) &&
+              r.files[4].installed.length == previous_native_c74[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c75[index].hash) &&
+              r.files[4].installed.length == previous_native_c75[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c76[index].hash) &&
+              r.files[4].installed.length == previous_native_c76[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c77[index].hash) &&
+              r.files[4].installed.length == previous_native_c77[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c78[index].hash) &&
+              r.files[4].installed.length == previous_native_c78[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c79[index].hash) &&
+              r.files[4].installed.length == previous_native_c79[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c80[index].hash) &&
+              r.files[4].installed.length == previous_native_c80[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c87[index].hash) &&
+              r.files[4].installed.length == previous_native_c87[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c89[index].hash) &&
+              r.files[4].installed.length == previous_native_c89[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c90[index].hash) &&
+              r.files[4].installed.length == previous_native_c90[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c91[index].hash) &&
+              r.files[4].installed.length == previous_native_c91[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c95[index].hash) &&
+              r.files[4].installed.length == previous_native_c95[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c96[index].hash) &&
+              r.files[4].installed.length == previous_native_c96[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c98[index].hash) &&
+              r.files[4].installed.length == previous_native_c98[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c99[index].hash) &&
+              r.files[4].installed.length == previous_native_c99[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c100[index].hash) &&
+              r.files[4].installed.length == previous_native_c100[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c101[index].hash) &&
+              r.files[4].installed.length == previous_native_c101[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c49[index].hash) &&
+              r.files[4].installed.length == previous_native_c49[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c48[index].hash) &&
+              r.files[4].installed.length == previous_native_c48[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c47[index].hash) &&
+              r.files[4].installed.length == previous_native_c47[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c46[index].hash) &&
+              r.files[4].installed.length == previous_native_c46[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c45[index].hash) &&
+              r.files[4].installed.length == previous_native_c45[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c44[index].hash) &&
+              r.files[4].installed.length == previous_native_c44[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c43[index].hash) &&
+              r.files[4].installed.length == previous_native_c43[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c42[index].hash) &&
+              r.files[4].installed.length == previous_native_c42[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c41[index].hash) &&
+              r.files[4].installed.length == previous_native_c41[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c40[index].hash) &&
+              r.files[4].installed.length == previous_native_c40[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c35[index].hash) &&
+              r.files[4].installed.length == previous_native_c35[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c33[index].hash) &&
+              r.files[4].installed.length == previous_native_c33[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c32[index].hash) &&
+              r.files[4].installed.length == previous_native_c32[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c31[index].hash) &&
+              r.files[4].installed.length == previous_native_c31[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c30[index].hash) &&
+              r.files[4].installed.length == previous_native_c30[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c29[index].hash) &&
+              r.files[4].installed.length == previous_native_c29[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c28[index].hash) &&
+              r.files[4].installed.length == previous_native_c28[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c27[index].hash) &&
+              r.files[4].installed.length == previous_native_c27[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c26[index].hash) &&
+              r.files[4].installed.length == previous_native_c26[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c25[index].hash) &&
+              r.files[4].installed.length == previous_native_c25[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c24[index].hash) &&
+              r.files[4].installed.length == previous_native_c24[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c23[index].hash) &&
+              r.files[4].installed.length == previous_native_c23[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c22[index].hash) &&
+              r.files[4].installed.length == previous_native_c22[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c21[index].hash) &&
+              r.files[4].installed.length == previous_native_c21[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c20[index].hash) &&
+              r.files[4].installed.length == previous_native_c20[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c14[index].hash) &&
+              r.files[4].installed.length == previous_native_c14[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, previous_native_c6[index].hash) &&
+              r.files[4].installed.length == previous_native_c6[index].length));
+        local_upgrade = terrain && icon_field && r.files[4].installed.exists &&
+            !strcmp(r.files[4].installed.sha256, local_r301[index].hash) &&
+            r.files[4].installed.length == local_r301[index].length;
+#endif
+        for (i = 0; i < MEDIEVAL_RUNTIME_COUNT; ++i) {
+            const MedievalFileState *file = &r.files[i];
+            int selected = (!native_terrain && terrain) ||
+                (i == 4u && (terrain || fast || icon || zoom || credits));
+            /* Native Terrain requires three empty DLL slots, even where
+               the receipt retains a private pre-patch original. */
+            if (native_terrain && i < 3u ? file->installed.exists :
+                selected ? !file->installed.exists : !patch_record_equal(&file->installed, &file->original))
                 return json_invalid(e, "Inconsistent Terrain runtime selection.");
+        }
         if (!icon_field && !r.old_v3 && !r.old_v4 && fast &&
             strcmp(r.files[4].installed.sha256,
                    terrain ? MEDIEVAL_TERRAIN_FAST_PROXY_HASH : MEDIEVAL_FAST_ONLY_PROXY_HASH) &&
@@ -811,7 +1063,7 @@ static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue
                 credits ? (previous_credits_variant ? previous_credits_variant->sha256 : "") : expected_proxy) &&
                 (!credits || (previous_credits_variant &&
                              r.files[4].installed.length == previous_credits_variant->file_length));
-            if (!current_match && !r298_terrain_match && !r297_terrain_match && !r296_terrain_match && !r295_terrain_match && !r294_terrain_match && !r293_feature_match && !r293_terrain_match &&
+            if (!native_terrain && !local_upgrade && !current_match && !r298_terrain_match && !r297_terrain_match && !r296_terrain_match && !r295_terrain_match && !r294_terrain_match && !r293_feature_match && !r293_terrain_match &&
                 !r292_match && !r291_match && !r290_match && !r289_match &&
                 !r288_match && !previous_match)
                 return json_invalid(e, "Inconsistent graphics proxy selection.");
@@ -833,37 +1085,22 @@ static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue
              !patch_record_equal(&r.files[5].installed, &r.files[5].original)))
             return json_invalid(e, "Inconsistent direct EXE fix selection.");
         if (!r.old_v3 && !r.old_v4 &&
-            (!r.files[6].original.exists ||
-             ((fast || zoom) ? strcmp(r.files[6].original.sha256, MTW_CAMPAIGN_LOCALE_STOCK_SHA256) ||
-                     r.files[6].original.length != MTW_CAMPAIGN_LOCALE_STOCK_SIZE ||
-                     !r.files[6].installed.exists ||
-                     (zoom ? !zoom_locale_valid :
-                            strcmp(r.files[6].installed.sha256,
-                                   previous_fast_locale ? MTW_CAMPAIGN_LOCALE_PREVIOUS_FAST_SHA256 : MTW_CAMPAIGN_LOCALE_FAST_SHA256) ||
-                            r.files[6].installed.length !=
-                                   (previous_fast_locale ? MTW_CAMPAIGN_LOCALE_PREVIOUS_FAST_SIZE : MTW_CAMPAIGN_LOCALE_FAST_SIZE)) :
-                     !patch_record_equal(&r.files[6].installed, &r.files[6].original))))
+            !mtw_campaign_text_pair(&r.files[6].original, &r.files[6].installed, fast, zoom))
             return json_invalid(e, "Inconsistent Fast computer moves localization selection.");
         if (!r.old_v3 && !r.old_v4 && !r.old_v5) {
             const MedievalFileState *heroes = &r.files[7], *names = &r.files[8];
-            int heroes_input = heroes->original.exists &&
-                ((heroes->original.length == MTW_HEROES_STOCK_SIZE &&
-                  !strcmp(heroes->original.sha256, MTW_HEROES_STOCK_SHA256)) ||
-                 (heroes->original.length == MTW_HEROES_FIXED_SIZE &&
-                  !strcmp(heroes->original.sha256, MTW_HEROES_FIXED_SHA256)));
-            int names_stock = names->original.length == MTW_NAMES_STOCK_SIZE &&
-                (!strcmp(names->original.sha256, MTW_NAMES_STOCK_SHA256) ||
-                 !strcmp(names->original.sha256, MTW_NAMES_CYD_SHA256));
-            int names_fixed = names->original.length == MTW_NAMES_FIXED_SIZE &&
-                (!strcmp(names->original.sha256, MTW_NAMES_KILIJ_SHA256) ||
-                 !strcmp(names->original.sha256, MTW_NAMES_FIXED_SHA256));
-            int names_input = names->original.exists && (names_stock || names_fixed);
+            int heroes_ok = mtw_xl_pair(&heroes->original, &heroes->installed, MTW_GAME_DATA_HEROES) ||
+                (mtw_game_data_supported_record(&heroes->original, MTW_GAME_DATA_HEROES) &&
+                 heroes->original.length <= MTW_HEROES_STOCK_SIZE && heroes->installed.exists &&
+                 heroes->installed.length == MTW_HEROES_FIXED_SIZE &&
+                 !strcmp(heroes->installed.sha256, MTW_HEROES_FIXED_SHA256));
+            int names_ok = mtw_xl_pair(&names->original, &names->installed, MTW_GAME_DATA_NAMES) ||
+                (mtw_game_data_supported_record(&names->original, MTW_GAME_DATA_NAMES) &&
+                 names->original.length <= MTW_NAMES_FIXED_SIZE && names->installed.exists &&
+                 names->installed.length == MTW_NAMES_FIXED_SIZE &&
+                 !strcmp(names->installed.sha256, MTW_NAMES_FIXED_SHA256));
             if (!heroes->original.exists || !names->original.exists ||
-                (name_fix ? (!heroes_input || !names_input || !heroes->installed.exists ||
-                 heroes->installed.length != MTW_HEROES_FIXED_SIZE ||
-                 strcmp(heroes->installed.sha256, MTW_HEROES_FIXED_SHA256) ||
-                 !names->installed.exists || names->installed.length != MTW_NAMES_FIXED_SIZE ||
-                 strcmp(names->installed.sha256, MTW_NAMES_FIXED_SHA256)) :
+                (name_fix ? (!heroes_ok || !names_ok) :
                  (!patch_record_equal(&heroes->installed, &heroes->original) ||
                   !patch_record_equal(&names->installed, &names->original))))
                 return json_invalid(e, "Inconsistent character data correction or original baseline.");
@@ -872,7 +1109,9 @@ static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue
             const MedievalFileState *titles = &r.files[9];
             if (!titles->original.exists ||
                 (marriage_title_fix ?
-                 (!mtw_game_data_supported_record(&titles->original, MTW_GAME_DATA_REGION_TITLES) ||
+                 !mtw_xl_pair(&titles->original, &titles->installed, MTW_GAME_DATA_REGION_TITLES) &&
+                 (titles->original.length != MTW_REGION_TITLES_SIZE ||
+                  !mtw_game_data_supported_record(&titles->original, MTW_GAME_DATA_REGION_TITLES) ||
                   !titles->installed.exists ||
                   titles->installed.length != MTW_REGION_TITLES_SIZE ||
                   strcmp(titles->installed.sha256, MTW_REGION_TITLES_FIXED_SHA256)) :
@@ -941,25 +1180,27 @@ static inline int medieval_registry_string(const PatchRegistry *registry,
     return *out != NULL;
 }
 static inline int medieval_uninstall_command(PatchContext *context, const MedievalIdentity *identity,
-                                             int legacy, char **out, PatchError *e) {
-    const char *suffix =
-        legacy ? "\\" MEDIEVAL_STATE_NAME "\\Uninstall.exe\"" : "\\" MEDIEVAL_UNINSTALL_NAME "\"";
-    size_t suffix_length = strlen(suffix), size;
+                                             const char *name, char **out, PatchError *e) {
+    size_t size, length = strlen(name);
     void *memory = NULL;
-    if (!patch_size_add(identity->target_length, suffix_length + 2, &size) ||
+    if (!patch_size_add(identity->target_length, length + 4, &size) ||
         !patch_alloc(context, size, 1, &memory, e))
         return 0;
     *out = (char *)memory;
     (*out)[0] = '"';
     memcpy(*out + 1, identity->target, identity->target_length);
-    memcpy(*out + 1 + identity->target_length, suffix, suffix_length + 1);
+    (*out)[identity->target_length + 1] = '\\';
+    memcpy(*out + identity->target_length + 2, name, length);
+    (*out)[size - 2] = '"';
+    (*out)[size - 1] = '\0';
     return 1;
 }
 /* An installed after-state must carry the complete identity binding, even when
    a pre-existing empty or personal-only key would be safe to adopt. */
 static inline int medieval_registry_installed_identity(const MedievalIdentity *identity,
                                                         const PatchRegistrySnapshot *snapshot,
-                                                        const char *installation_id, PatchError *e) {
+                                                        const char *installation_id, const char *uninstaller,
+                                                        PatchError *e) {
     const char *product, *owner, *id, *location, *command;
     char *expected = NULL;
     PatchContext local = {0};
@@ -981,8 +1222,14 @@ static inline int medieval_registry_installed_identity(const MedievalIdentity *i
         goto done;
     if (!equal)
         goto conflict;
-    if (!medieval_uninstall_command(&local, identity, 0, &expected, e) ||
+    if (!medieval_uninstall_command(&local, identity, uninstaller ? uninstaller : MEDIEVAL_UNINSTALL_NAME,
+                                    &expected, e) ||
         !medieval_text_path_equal(identity, command, expected, &equal, e))
+        goto done;
+    /* Before an upgrade the existing registration may use either product generation. */
+    if (!equal && !uninstaller &&
+        (!medieval_uninstall_command(&local, identity, MEDIEVAL_PREVIOUS_UNINSTALL_NAME, &expected, e) ||
+         !medieval_text_path_equal(identity, command, expected, &equal, e)))
         goto done;
     if (!equal)
         goto conflict;
@@ -998,7 +1245,8 @@ done:
 }
 static inline int medieval_registry_ownership(const MedievalIdentity *identity,
                                               const PatchRegistrySnapshot *snapshot,
-                                              const char *installation_id, PatchError *e) {
+                                              const char *installation_id, const char *uninstaller,
+                                              PatchError *e) {
     const JsonValue *v;
     int owned;
     if (!snapshot->exists)
@@ -1007,7 +1255,7 @@ static inline int medieval_registry_ownership(const MedievalIdentity *identity,
         if (!patch_registry_owned_name(&identity->registry, json_get(v, "name")->string, &owned, e))
             return 0;
         if (owned)
-            return medieval_registry_installed_identity(identity, snapshot, installation_id, e);
+            return medieval_registry_installed_identity(identity, snapshot, installation_id, uninstaller, e);
     }
     return 1;
 }
@@ -1031,7 +1279,7 @@ static inline int medieval_legacy_owned(const MedievalIdentity *identity,
         !medieval_registry_string(&identity->registry, snapshot, "DisplayName", &display, e))
         goto done;
     if (strcmp(publisher, "Louie Woolger") ||
-        (strcmp(display, MEDIEVAL_PRODUCT_NAME) && strcmp(display, "Unofficial Medieval: Total War Patch"))) {
+        (strcmp(display, MEDIEVAL_LEGACY_PRODUCT_NAME) && strcmp(display, "Unofficial Medieval: Total War Patch"))) {
         ok = 1;
         goto done;
     }
@@ -1050,7 +1298,7 @@ static inline int medieval_legacy_owned(const MedievalIdentity *identity,
         ok = 1;
         goto done;
     }
-    if (!medieval_uninstall_command(&local, identity, 1, &expected, e) ||
+    if (!medieval_uninstall_command(&local, identity, MEDIEVAL_STATE_NAME "\\Uninstall.exe", &expected, e) ||
         !medieval_text_path_equal(identity, command, expected, &equal, e))
         goto done;
     *owned = equal;
@@ -1066,6 +1314,7 @@ static inline int medieval_path_role(const char *relative, size_t *file_index) {
     char path[160];
     for (i = 0; i < MEDIEVAL_FILE_COUNT; ++i) {
         *file_index = i;
+        if (i == 4u && !strcmp(relative, "ReShade32.dll")) return 2;
         if (!strcmp(relative, medieval_payload_names[i]))
             return 1;
         if (i == 6u) {
@@ -1094,7 +1343,8 @@ static inline int medieval_path_role(const char *relative, size_t *file_index) {
         return 4;
     if (!strcmp(relative, MEDIEVAL_STATE_NAME "/Uninstall.exe"))
         return 5;
-    return !strcmp(relative, MEDIEVAL_UNINSTALL_NAME) ? 6 : 0;
+    return (!strcmp(relative, MEDIEVAL_UNINSTALL_NAME) ||
+            !strcmp(relative, MEDIEVAL_PREVIOUS_UNINSTALL_NAME)) ? 6 : 0;
 }
 static inline int medieval_registry_unknown_preserved(const PatchRegistry *registry,
                                                       const PatchRegistrySnapshot *before,
@@ -1146,7 +1396,7 @@ static inline int medieval_journal_validate(JsonDocument *owner, const JsonValue
         !medieval_integer(value, "started", 0, &started, e))
         return 0;
     restore = !strcmp(j.operation, "restore");
-    if (strcmp(target, identity->target) || strcmp(directory, identity->guard->identity) ||
+    if (!medieval_target_matches(identity, target) || strcmp(directory, identity->guard->identity) ||
         strcmp(sid, identity->owner_sid) || (!restore && strcmp(j.operation, "install")) ||
         (strcmp(j.phase, "prepared") && strcmp(j.phase, "applying") && strcmp(j.phase, "committed") &&
          strcmp(j.phase, "rolled-back")) ||
@@ -1204,6 +1454,12 @@ static inline int medieval_journal_validate(JsonDocument *owner, const JsonValue
                 if (!patch_record_equal(&action->after_file, expected))
                     return json_invalid(e, "Runtime recovery differs from retained receipt.");
                 required |= index >= 6u ? 1U << (index + 3u) : 1U << index;
+            } else if (role == 6 && strcmp(action->relative, j.receipt.uninstaller_name)) {
+                /* A rename may retire only the prior root program. The staged before-receipt
+                   must also own its hash before this transaction can apply or roll back. */
+                if (restore || strcmp(action->relative, MEDIEVAL_PREVIOUS_UNINSTALL_NAME) ||
+                    !action->before_file.exists || action->after_file.exists)
+                    return json_invalid(e, "Unexpected uninstaller migration.");
             } else if (role == 6) {
                 if (!action->after_file.exists ||
                     strcmp(action->after_file.sha256, j.receipt.uninstaller_sha256) ||
@@ -1218,12 +1474,12 @@ static inline int medieval_journal_validate(JsonDocument *owner, const JsonValue
                 required |= 128;
             } else if (restore) {
                 const MedievalFileState *f = &j.receipt.files[index];
-                if (role != 2 || !f->sidecar_created ||
+                if (role != 2 || !f->sidecar_created || strcmp(action->relative, f->sidecar_relative) ||
                     !patch_record_equal(&action->before_file, &f->original) || action->after_file.exists)
                     return json_invalid(e, "Unowned removal sidecar action.");
             } else if (role == 2) {
                 const MedievalFileState *f = &j.receipt.files[index];
-                if (!f->sidecar_created || action->before_file.exists ||
+                if (!f->sidecar_created || strcmp(action->relative, f->sidecar_relative) || action->before_file.exists ||
                     !patch_record_equal(&action->after_file, &f->original))
                     return json_invalid(e, "Unowned installation sidecar action.");
             } else if (role == 3) {
@@ -1264,7 +1520,8 @@ static inline int medieval_journal_validate(JsonDocument *owner, const JsonValue
                 !patch_registry_validate(&identity->registry, json_get(a, "after"), &action->after_registry,
                                          e))
                 return 0;
-            if (own && !medieval_registry_ownership(identity, &action->before_registry, j.installation_id, e))
+            if (own && !medieval_registry_ownership(identity, &action->before_registry, j.installation_id,
+                                                     restore ? j.receipt.uninstaller_name : NULL, e))
                 return 0;
             if (!medieval_registry_unknown_preserved(&identity->registry, &action->before_registry,
                                                      &action->after_registry, e))
@@ -1284,7 +1541,7 @@ static inline int medieval_journal_validate(JsonDocument *owner, const JsonValue
                     (action->after_registry.values->count > 0 || action->after_registry.subkeys > 0))
                     return json_invalid(e, "Invalid removed registry existence.");
             } else if (!medieval_registry_installed_identity(identity, &action->after_registry,
-                                                              j.installation_id, e))
+                                                              j.installation_id, j.receipt.uninstaller_name, e))
                 return json_invalid(e, "Invalid installed registration identity.");
             if (legacy && action->before_registry.exists) {
                 if (!medieval_legacy_owned(identity, &action->before_registry, &owned, e))
@@ -1687,6 +1944,7 @@ static inline int medieval_receipt_draft(JsonDocument *doc, const MedievalIdenti
     MS_TEXT("directory_identity", identity->guard->identity);
     MS_TEXT("owner_sid", identity->owner_sid);
     MS_TEXT("registration_key", identity->registration_key);
+    MS_TEXT("uninstaller_filename", MEDIEVAL_UNINSTALL_NAME);
     MS_TEXT("uninstaller_sha256", uninstaller_hash);
     MS_TEXT("installer_version", version);
     locked = locked_settings ? json_clone(doc, locked_settings, e) : json_new(doc, JSON_NULL, e);
@@ -1727,20 +1985,22 @@ static inline int medieval_registry_installed(JsonDocument *doc, const MedievalI
     local.memory_limit = doc->context.memory_limit;
     if (strcmp(edition, "GOG") && strcmp(edition, "Steam") && strcmp(edition, "Game copy"))
         return json_invalid(e, "Unknown edition label.");
-    if (!medieval_registry_ownership(identity, before, receipt->installation_id, e) ||
+    if (!medieval_registry_ownership(identity, before, receipt->installation_id, NULL, e) ||
         !patch_registry_removed(&identity->registry, doc, before, &removed, e))
         goto done;
     values = json_clone(doc, json_get(removed, "values"), e);
     if (!values)
         goto done;
-    if (!medieval_uninstall_command(&local, identity, 0, &command, e))
+    if (!medieval_uninstall_command(&local, identity, receipt->uninstaller_name, &command, e))
         goto done;
     n = identity->target_length + strlen(edition) + 64;
     if (!patch_alloc(&local, n, 1, &memory, e))
         goto done;
     display = (char *)memory;
-    snprintf(display, n, "Unofficial Medieval Patch [%.8s] (%s - %s)", identity->registration_key + 24,
-             edition, identity->target);
+    snprintf(display, n, "%s [%.8s] (%s - %s)",
+             !strcmp(receipt->uninstaller_name, MEDIEVAL_UNINSTALL_NAME)
+                 ? MEDIEVAL_PRODUCT_NAME : MEDIEVAL_PREVIOUS_DISPLAY_NAME,
+             identity->registration_key + 24, edition, identity->target);
 #define MR_TEXT(k, s)                                                                                        \
     do {                                                                                                     \
         if (!medieval_registry_add(doc, values, (k), json_text(doc, (s), e), e))                             \
@@ -1834,7 +2094,7 @@ static inline int medieval_archive_validate(JsonDocument *doc, const JsonValue *
     schema = medieval_string(value, "schema", 0, e);
     target = medieval_string(value, "target", 0, e);
     if (!schema || !target || strcmp(schema, "unofficial-medieval-patch-recovery-v1") ||
-        strcmp(target, identity->target) || !medieval_integrity_valid(doc, value, e))
+        !medieval_target_matches(identity, target) || !medieval_integrity_valid(doc, value, e))
         return json_invalid(e, "Invalid recovery archive binding.");
     archive.reason = medieval_string(value, "reason", 0, e);
     archive.created_utc = medieval_string(value, "created_utc", 0, e);

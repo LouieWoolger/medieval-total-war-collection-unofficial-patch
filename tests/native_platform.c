@@ -281,7 +281,10 @@ static void test_files(const wchar_t *root, const wchar_t *evidence)
     actual=record(&g,f); check(patch_file_remove(&g,f,&actual,&e)&&!record(&g,f).exists,"remove expected");
     check(patch_file_remove(&g,f,&absent,&e),"remove absent expected");
     SetFileAttributesW(copy,FILE_ATTRIBUTE_READONLY); actual=record(&g,copy); memset(&e,0,sizeof e);
-    rejected(patch_file_remove(&g,copy,&actual,&e),&e,NULL,"readonly removal refused");
+    rejected(patch_file_replace(&g,source,copy,&actual,&src,&e),&e,"file_read_only","readonly replacement refused");
+    check((GetFileAttributesW(copy)&FILE_ATTRIBUTE_READONLY)!=0,"readonly attribute preserved");
+    memset(&e,0,sizeof e);
+    rejected(patch_file_remove(&g,copy,&actual,&e),&e,"file_read_only","readonly removal refused");
     check(content(&g,copy,"replacement"),"readonly preserved"); SetFileAttributesW(copy,FILE_ATTRIBUTE_NORMAL);
     h=CreateFileW(source,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL); check(h!=INVALID_HANDLE_VALUE,"lock fixture");
     memset(&e,0,sizeof e); rejected(patch_file_copy_new(&g,source,f,&src,&e),&e,NULL,"locked source refused"); CloseHandle(h);

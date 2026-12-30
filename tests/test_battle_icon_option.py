@@ -12,17 +12,16 @@ def manifest(name: str) -> dict:
     return json.loads((RUNTIME / name).read_text(encoding="utf-8"))
 
 
-def test_battle_icon_option_is_a_recommended_independent_choice() -> None:
+def test_battle_icon_is_included_in_the_required_patch() -> None:
     product = json.loads((ROOT / "config/product.json").read_text(encoding="utf-8"))
     installer = (ROOT / "installer.nsi").read_text(encoding="utf-8")
     support = (ROOT / "installer-support.nsh").read_text(encoding="utf-8")
     assert product["battle_icon_component_name"] == "Battle Unit Portrait Fix"
     assert 'StrCpy $BattleIconSelected "1"' in installer
-    assert '${NSD_CreateCheckbox} 12 214 295 24 "${PRODUCT_BATTLE_ICON_COMPONENT_NAME}"' in installer
+    assert "PRODUCT_BATTLE_ICON_COMPONENT_NAME" not in installer
     assert '"/BATTLEICONFIX="' in installer
     assert 'battle_icon_fix=$BattleIconSelected' in support
     assert '/BATTLEICONFIX=$BattleIconSelected' in support
-    assert 'Fixes unit portraits disappearing from battle unit cards after Alt+Tab.' in installer
     preview = (ROOT / "assets/battle-unit-icons.bmp").read_bytes()
     assert preview[:2] == b"BM"
     assert int.from_bytes(preview[18:22], "little") == 480

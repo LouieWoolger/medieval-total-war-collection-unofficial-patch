@@ -1,7 +1,7 @@
 #ifndef MTW_KEY_EXE_PATCH_H
 #define MTW_KEY_EXE_PATCH_H
 
-/* Last independent PE32 section transform for the optional keybinding fix.
+/* Last independent PE32 section transform for Extended Keybinding Support.
    The complete input and output identities are pinned. */
 #include "../vendor/key_exe/key_hook.inc"
 #include "../vendor/key_exe/key_hook_previous.inc"

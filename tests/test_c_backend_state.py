@@ -63,6 +63,16 @@ def canonical(value):
         text=text.replace(c,f"\\u{ord(c):04x}")
     return text.encode("utf-8")
 
+def test_directory_case_requires_same_pinned_directory(state_exe, tmp_path):
+    game = tmp_path / "Game"
+    game.mkdir()
+    other = tmp_path / "Other"
+    other.mkdir()
+    for name, expected in (("gAME", b"1 0"), ("Other", b"0 0"), ("absent", b"0 0")):
+        result = invoke(state_exe, ["--case-alias", game, tmp_path / name])
+        assert result.returncode == 0 and result.stdout.strip() == expected
+
+
 def test_c_json_bounds_and_allocation_cleanup(state_exe,tmp_path):
     result=invoke(state_exe,["--json-suite"])
     (tmp_path/"native.log").write_bytes(result.stdout+result.stderr)
@@ -418,7 +428,7 @@ def test_c_journal_validates_required_actions_and_retained_receipt(state_exe,tmp
     # Typed decoding must not silently add transient file IDs to the wire checksum.
     assert all(set(a["after"])=={"exists","sha256","length"} for a in json.loads(result.stdout)["actions"] if a["kind"]=="file")
 
-@pytest.mark.parametrize("mutation",["checksum","missing","duplicate","relative_nul","foreign_key","bad_runtime","receipt_id","started","unknown_loss"])
+@pytest.mark.parametrize("mutation",["checksum","missing","duplicate","relative_nul","foreign_key","bad_runtime","receipt_id","started","unknown_loss","wrong_uninstaller","untrusted_name"])
 def test_c_journal_corruption_fails_before_file_work(state_exe,tmp_path,receipt_fixture,mutation):
     game,receipt,identity=receipt_fixture;journal=journal_for(receipt,identity)
     if mutation=="missing":journal["actions"].pop(0)
@@ -426,6 +436,10 @@ def test_c_journal_corruption_fails_before_file_work(state_exe,tmp_path,receipt_
     elif mutation=="relative_nul":journal["actions"][0]["relative"]+="\0foreign"
     elif mutation=="foreign_key":journal["actions"][-1]["name"]="Unrelated"
     elif mutation=="bad_runtime":journal["actions"][0]["after"]["sha256"]="F"*64
+    elif mutation=="wrong_uninstaller":journal["actions"][-3]["relative"]="Uninstall Vundult's MTW Patch.exe"
+    elif mutation=="untrusted_name":
+        journal["install_receipt"]["uninstaller_filename"]="unrelated.exe"
+        seal(journal["install_receipt"])
     elif mutation=="receipt_id":journal["installation_id"]=str(uuid.uuid4())
     elif mutation=="started":journal["started"]=1
     elif mutation=="unknown_loss":journal["actions"][-1]["before"]={"exists":True,"subkeys":0,"values":[{"name":"Personal","kind":"String","value":"keep"}]}

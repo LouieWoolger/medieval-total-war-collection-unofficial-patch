@@ -11,19 +11,19 @@ Function un.Fail
         StrCpy $LogLine "result=completed_with_warning child_exit=$ChildStatus $InstallError"
     ${EndIf}
     Call un.WriteDiagnostic
-    DetailPrint "$InstallError"
-    DetailPrint "Diagnostics: $LogDirectory"
+    Call un.ExplainFailure
+    DetailPrint "Setup log: $LogDirectory"
     ${If} $ChildStatus == "4"
-        MessageBox MB_ICONEXCLAMATION|MB_OK "Patch removal from this folder completed:$\r$\n$INSTDIR$\r$\n$\r$\nSome recovery-file cleanup or diagnostics could not finish.$\r$\n$EngineOutput$\r$\n$\r$\nKeep any remaining recovery files. The patch does not need to be removed again.$\r$\n$\r$\nDiagnostics:$\r$\n$LogDirectory" /SD IDOK
+        MessageBox MB_ICONEXCLAMATION|MB_OK "The patch was removed. Some backup files may still be in the game folder. You don't need to do anything else." /SD IDOK
         SetErrorLevel 4
     ${ElseIf} $RemovalRestored == "1"
-        MessageBox MB_ICONEXCLAMATION|MB_OK "Removal from this folder completed:$\r$\n$INSTDIR$\r$\n$\r$\nThe final diagnostics could not be saved completely. Any saved logs are here:$\r$\n$LogDirectory" /SD IDOK
+        MessageBox MB_ICONEXCLAMATION|MB_OK "The patch was removed. ${SETUP_LOG_FAILURE}" /SD IDOK
         SetErrorLevel 4
     ${ElseIf} $ChildStatus == "3"
-        MessageBox MB_ICONEXCLAMATION|MB_OK "Game restoration completed, but patch removal needs another attempt to finish cleanup.$\r$\n$INSTDIR$\r$\n$\r$\n$EngineOutput$\r$\n$\r$\nKeep the uninstaller and recovery files, close the game, and retry.$\r$\n$\r$\nDiagnostics:$\r$\n$LogDirectory" /SD IDOK
+        MessageBox MB_ICONEXCLAMATION|MB_OK "Your game files were restored. Run the uninstaller again to finish cleanup." /SD IDOK
         SetErrorLevel 3
     ${Else}
-        MessageBox MB_ICONSTOP|MB_OK "The patch could not be completely removed from:$\r$\n$INSTDIR$\r$\n$\r$\n$EngineOutput$\r$\n$InstallError$\r$\n$\r$\nClose the game and retry. Keep the uninstaller and recovery files. If this folder was moved, return it to its original location.$\r$\n$\r$\nDiagnostics:$\r$\n$LogDirectory" /SD IDOK
+        MessageBox MB_ICONSTOP|MB_OK "$PlayerMessage" /SD IDOK
         SetErrorLevel 2
     ${EndIf}
     IfSilent 0 +2
@@ -50,6 +50,7 @@ Function un.onInit
     StrCpy $ChildStatus "not-started"
     StrCpy $RemovalRestored "0"
     StrCpy $EngineUninstaller ""
+    ${GetParameters} $CommandOptions
     Call un.InitializeDiagnostics
     StrCpy $LogLine "operation=uninstall target=$INSTDIR"
     Call un.WriteDiagnostic
@@ -68,11 +69,20 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-    DetailPrint "Remove the unofficial patch from: $INSTDIR"
-    DetailPrint "Your game, saves and unrelated content are kept."
-    DetailPrint "Diagnostics: $LogDirectory"
+    DetailPrint "Removing the patch from: $INSTDIR"
+    DetailPrint "Your game and saves will be kept."
+    DetailPrint "Setup log: $LogDirectory"
+retryRemoval:
     StrCpy $EngineOperation "Restore"
     Call un.InvokeEngine
+    ${If} $EngineExitCode != "0"
+    ${AndIf} $CanRetry == "1"
+        IfSilent removalFailure
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$PlayerMessage$\r$\n$\r$\nSelect Retry when ready." /SD IDCANCEL IDRETRY retryRemoval
+        SetErrorLevel 1
+        Quit
+    ${EndIf}
+removalFailure:
     ${If} $EngineExitCode != "0"
     ${OrIf} $InstallError != ""
         Call un.Fail
@@ -85,7 +95,7 @@ Section "Uninstall"
         StrCpy $InstallError "error=diagnostic_write_failed after_restoration=1"
         Call un.Fail
     ${EndIf}
-    DetailPrint "Unofficial patch removed. Your game is kept."
+    DetailPrint "The patch has been removed."
     SetErrorLevel 0
 SectionEnd
 

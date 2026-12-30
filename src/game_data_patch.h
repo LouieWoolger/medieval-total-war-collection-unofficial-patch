@@ -3,7 +3,7 @@
 
 /* Byte-bounded repairs of supported game data files. The game files are
    read from the user's installation and are never distributed as payloads. */
-#include "patch_files.h"
+#include "xl_text.h"
 
 #define MTW_GAME_DATA_HEROES 0
 #define MTW_GAME_DATA_NAMES 1
@@ -24,7 +24,9 @@
 #define MTW_REGION_TITLES_FIXED_SHA256 "F75F5DAFE7319715C81ABE87AC9F6D1058944AC505DA53E3C015A7EB353BF1F7"
 
 static inline int mtw_game_data_supported_record(const PatchFileRecord *r, int kind) {
-    if (!r || !r->exists) return 0;
+    if (!r || !r->exists || (unsigned int)kind >= 3u) return 0;
+    if (mtw_text_record(mtw_xl_character[kind], r) ||
+        mtw_text_record(mtw_xl_character[kind] + 1, r)) return 1;
     if (kind == MTW_GAME_DATA_HEROES)
         return (r->length == MTW_HEROES_STOCK_SIZE && !strcmp(r->sha256, MTW_HEROES_STOCK_SHA256)) ||
                (r->length == MTW_HEROES_FIXED_SIZE && !strcmp(r->sha256, MTW_HEROES_FIXED_SHA256));
@@ -87,7 +89,26 @@ static inline int mtw_game_data_transform(PatchContext *context, const unsigned 
         patch_error_set(error, "invalid_argument", "Could not hash supported game data input.", ERROR_INVALID_DATA);
         return 0;
     }
-    if (kind == MTW_GAME_DATA_HEROES) {
+    if (mtw_text_id(mtw_xl_character[kind], input_hash, source_length) ||
+        mtw_text_id(mtw_xl_character[kind] + 1, input_hash, source_length)) {
+        const MtwTextId *fixed = mtw_xl_character[kind] + 1;
+        final_size = fixed->length;
+        expected = fixed->sha256;
+        if (strcmp(expected, input_hash)) {
+            if (kind == MTW_GAME_DATA_HEROES) {
+                edits[count++] = (MtwGameDataEdit){hero_before, hero_after,
+                    sizeof hero_before - 1u, sizeof hero_after - 1u, 0};
+            } else if (kind == MTW_GAME_DATA_NAMES) {
+                edits[count++] = (MtwGameDataEdit){cyd_before, cyd_after,
+                    sizeof cyd_before - 1u, sizeof cyd_after - 1u, 0};
+                edits[count++] = (MtwGameDataEdit){kilij_before, kilij_after,
+                    sizeof kilij_before - 1u, sizeof kilij_after - 1u, 0};
+            } else {
+                edits[count++] = (MtwGameDataEdit){titles_before, titles_after,
+                    sizeof titles_before - 1u, sizeof titles_after - 1u, 0};
+            }
+        }
+    } else if (kind == MTW_GAME_DATA_HEROES) {
         if (source_length == MTW_HEROES_FIXED_SIZE && !strcmp(input_hash, MTW_HEROES_FIXED_SHA256)) {
             final_size = source_length;
         } else if (source_length == MTW_HEROES_STOCK_SIZE &&

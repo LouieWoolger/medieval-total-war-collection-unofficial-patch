@@ -39,6 +39,10 @@ def test_campaign_option_locale_transform_roundtrip_and_rejects_modified_input(t
                              text=True, timeout=30)
     assert checked.returncode == 0, checked.stdout + checked.stderr
     assert checked.stdout.strip() == "campaign locale transform: PASS"
+    if xl := os.getenv("MTW_XL30_DIRECTORY"):
+        result = subprocess.run([str(executable), str(Path(xl) / "Loc/Eng/CHANGES.TXT"), "xl"],
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
     altered = tmp_path / "CHANGES.TXT"
     shutil.copy2(locale, altered)
     data = bytearray(altered.read_bytes())

@@ -25,11 +25,11 @@ def control_rect(text: str, kind: str, label: str) -> tuple[int, int, int, int]:
 
 def test_patch_choices_fit_inside_their_group_borders() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    recommended = control_rect(text, "GroupBox", "Recommended")
+    required = control_rect(text, "GroupBox", "Required")
     optional = control_rect(text, "GroupBox", "Optional")
     preview = control_rect(text, "GroupBox", "Preview")
-    assert recommended[1] + recommended[3] + 8 <= optional[1]
-    for group in (recommended, optional, preview):
+    assert required[1] + required[3] + 8 <= optional[1]
+    for group in (required, optional, preview):
         assert group[1] + group[3] + 8 <= 500, "Group border extends into the page edge"
 
     preview_block = re.search(
@@ -42,7 +42,7 @@ def test_patch_choices_fit_inside_their_group_borders() -> None:
         r'\$\{NSD_Create(?:Bitmap|Label)\}\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+""',
         preview_block.group(1),
     )
-    assert len(preview_children) == 4
+    assert len(preview_children) == 3
     px, py, pw, ph = preview
     for child in preview_children:
         x, y, width, height = map(int, child)
@@ -50,15 +50,10 @@ def test_patch_choices_fit_inside_their_group_borders() -> None:
         assert py + 8 <= y and y + height + 8 <= py + ph, "Preview content covers its border"
 
     for group, labels in (
-        (recommended, (
-            "${PRODUCT_COMPONENT_NAME}", "${PRODUCT_SCROLL_COMPONENT_NAME}",
-            "${PRODUCT_SPRITE_COMPONENT_NAME}", "${PRODUCT_TUTORIAL_COMPONENT_NAME}",
-            "${PRODUCT_BATTLE_ICON_COMPONENT_NAME}", "${PRODUCT_PARCHMENT_COMPONENT_NAME}",
-            "${PRODUCT_NAME_COMPONENT_NAME}", "${PRODUCT_CREDITS_COMPONENT_NAME}",
-        )),
+        (required, ("${PRODUCT_NAME}",)),
         (optional, (
             "${PRODUCT_FAST_COMPONENT_NAME}", "${PRODUCT_ZOOM_COMPONENT_NAME}",
-            "${PRODUCT_ECONOMY_COMPONENT_NAME}", "${PRODUCT_KEY_COMPONENT_NAME}",
+            "${PRODUCT_ECONOMY_COMPONENT_NAME}",
         )),
     ):
         gx, gy, gw, gh = group
@@ -102,18 +97,17 @@ def test_wizard_matches_reference_structure_and_atomic_component_model() -> None
     assert "i848,i500" in text
     assert '${NSD_CreateBitmap} 352 92 480 270' in text
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
-    assert product["product_name"] == "Unofficial Medieval: Total War Collection Patch"
-    assert product["setup_caption"] == "Unofficial Medieval: Total War Collection Patch Setup"
-    assert product["output_filename"] == "Unofficial Medieval Total War Collection Patch.exe"
+    assert product["product_name"] == "Vundult's M:TW Patch"
+    assert product["setup_caption"] == "Vundult's M:TW Patch Setup"
+    assert product["output_filename"] == "Vundult's MTW Patch.exe"
     assert re.fullmatch(r"\d+\.\d+\.\d+", product["version"])
     assert product["version_quad"] == f'{product["version"]}.0'
-    assert product["uninstaller_filename"] == "Uninstall Unofficial Medieval Patch.exe"
+    assert product["uninstaller_filename"] == "Uninstall Vundult's MTW Patch.exe"
     assert product["component_name"] == "Terrain Movement Fix"
-    assert '${NSD_CreateCheckbox} 12 94 295 24 "${PRODUCT_COMPONENT_NAME}"' in text
-    assert 'Section "${PRODUCT_COMPONENT_NAME}" MainSection' in text
+    assert 'Section "${PRODUCT_NAME}" MainSection' in text
     assert "SectionIn RO" in text
-    assert "${NSD_Check} $CompatibilityCheck" in text
-    assert "Var CompatibilityCheck" in text
+    assert '${NSD_CreateCheckbox} 12 84 295 24 "${PRODUCT_NAME}"' in text
+    assert "Var RequiredCheck" in text
     assert "Var TargetText" in text
     assert "Var BrowseButton" in text
 
@@ -131,29 +125,24 @@ def test_detection_uses_evidenced_gog_and_steam_paths_plus_manual_browse() -> No
     assert "SHOGUN" not in "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(";")).upper()
 
 
-def test_only_recommended_credits_choice_is_hydrated_from_validated_receipt() -> None:
+def test_required_patch_cannot_be_cleared_by_navigation_or_saved_choices() -> None:
     installer = SCRIPT.read_text(encoding="utf-8")
-    helper = (ROOT / "src/medieval_fix_patcher.c").read_text(encoding="utf-8")
-    lifecycle = (ROOT / "src/lifecycle.h").read_text(encoding="utf-8")
-    hydrate = installer.split("Function HydrateSavedCreditsChoice", 1)[1].split("FunctionEnd", 1)[0]
-    assert "Call DetectGamePath\n    ${EndIf}\n    Call HydrateSavedCreditsChoice" in installer
-    assert "${If} $CreditsExplicit == \"1\"" in installer
-    assert '$KeyExplicit' not in installer
-    assert '$KeyBeforeHydrate' not in installer
-    assert '$KeySelected' not in hydrate
-    assert 'StrCpy $CreditsSelected "$EngineOutput" 1 19' in hydrate
-    assert 'credits_preference=0 key_preference=0' in installer
-    assert "error=saved_choices_inspect_failed" in installer
-    assert 'kernel32::GetFileAttributesW(w "$R0")' in installer
-    browse = installer.split("Function BrowseTarget", 1)[1].split("FunctionEnd", 1)[0]
-    leave = installer.split("Function CompatibilityPageLeave", 1)[1].split("FunctionEnd", 1)[0]
-    assert "Call HydrateSavedCreditsChoice" in browse
-    assert "Call HydrateSavedCreditsChoice" in leave
-    assert '${NSD_Check} $KeyCheck' not in browse
-    assert 'different saved Keybinding choice' not in leave
-    assert 'credits_preference=%d key_preference=%d' in helper
-    assert 'mtw_boolean(&m.document, result, "credits_flash_fix_enabled"' in lifecycle
-    assert 'mtw_boolean(&m.document, result, "key_fix_enabled"' in lifecycle
+    assert 'Caption "${PRODUCT_SETUP_CAPTION}"' in installer
+    assert ' - Native Terrain experiment' not in installer
+    assert 'Recommended' not in installer
+    page = installer.split("Function CompatibilityPageCreate", 1)[1].split("FunctionEnd", 1)[0]
+    assert page.count("${NSD_CreateCheckbox}") == 4
+    assert page.split('"Optional"', 1)[0].count("${NSD_CreateCheckbox}") == 1
+    assert 'SendMessage $RequiredCheck ${BM_SETSTYLE} ${BS_CHECKBOX} 0' in page
+    assert '${NSD_Check} $RequiredCheck' in page
+    assert 'EnableWindow $RequiredCheck 0' in page
+    assert '${NSD_GetState} $RequiredCheck' not in installer
+    assert '${NSD_Uncheck} $RequiredCheck' not in installer
+    assert "Call HydrateSavedCreditsChoice" not in installer.split("Function CompatibilityPageCreate", 1)[1]
+    apply = installer.split("Function SelectRequiredPatch\n", 1)[1].split("FunctionEnd", 1)[0]
+    assert re.findall(r'StrCpy \$(\w+)Selected "1"', apply) == [
+        "Terrain", "Scroll", "Sprite", "Tutorial", "Parchment", "Name", "BattleIcon", "Credits", "Key"]
+    assert 'Call SelectRequiredPatch\n    Call SelectEnginePayload' in installer
     assert 'StrCpy $CreditsSelected "0"' in (ROOT / "installer-uninstall.nsh").read_text(encoding="utf-8")
 
 
@@ -202,13 +191,10 @@ def test_payload_and_engine_are_embedded_without_forbidden_game_files() -> None:
     )
 
 
-def test_campaign_scroll_is_an_independent_executable_choice() -> None:
+def test_campaign_scroll_is_included_in_the_required_patch() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
     assert product["scroll_component_name"] == "Campaign Map Scroll Fix"
-    assert 'Var ScrollCheck' in text
-    assert '${NSD_CreateCheckbox} 12 124 295 24 "${PRODUCT_SCROLL_COMPONENT_NAME}"' in text
-    assert '${NSD_GetState} $ScrollCheck' in text
     assert '"/SCROLLFIX="' in text
     assert 'Var TerrainSelected' in text
     assert '"/TERRAINFIX="' in text
@@ -220,38 +206,31 @@ def test_campaign_scroll_is_an_independent_executable_choice() -> None:
     assert (ROOT / "vendor/runtime/D3D9-scroll-off.dll").is_file()
 
 
-def test_campaign_scroll_description_uses_hover_preview() -> None:
+def test_required_section_only_shows_the_locked_patch() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    assert '${NSD_CreateLabel} 24 153 283 68' not in text
-    assert 'File /oname=campaign-scrolling.bmp' in text
-    assert '${NSD_OnClick} $CompatibilityCheck PreviewTerrain' in text
-    assert '${NSD_OnClick} $ScrollCheck PreviewScrolling' in text
+    required = text.split('"Required"', 1)[1].split('${NSD_CreateGroupBox}', 1)[0]
+    assert re.findall(r'\$\{NSD_Create(\w+)\}', required) == ["Checkbox"]
+    assert '"${PRODUCT_NAME}"' in required
+    assert 'Hover over a fix' not in text
+    assert 'All eight fixes' not in text
     assert '${NSD_CreateTimer} PreviewHoverTimer 120' in text
     assert '${NSD_KillTimer} PreviewHoverTimer' in text
-    assert '!insertmacro CHECK_PREVIEW_HOVER $CompatibilityCheck "terrain"' in text
-    assert '!insertmacro CHECK_PREVIEW_HOVER $ScrollCheck "scrolling"' in text
-    assert '${NSD_SetText} $PreviewTitle "Campaign Map Scroll Fix"' in text
-    assert '${NSD_SetText} $PreviewText "Fixes campaign-map scrolling speed at high frame rates."' in text
-    image = (ROOT / "assets" / "campaign-scrolling.bmp").read_bytes()
-    assert image[:2] == b"BM"
-    assert int.from_bytes(image[18:22], "little") == 480
-    assert int.from_bytes(image[22:26], "little") == 270
+    assert '!insertmacro CHECK_PREVIEW_HOVER $RequiredCheck "patch"' in text
+    assert '${NSD_SetText} $PreviewTitle "${PRODUCT_NAME}"' in text
+    assert 'File /oname=compatibility.bmp' in text
+    for handle in ("$FastCheck", "$ZoomCheck", "$EconomyCheck"):
+        assert f'!insertmacro CHECK_PREVIEW_FOCUS {handle}' in text
+        assert f'!insertmacro CHECK_PREVIEW_HOVER {handle}' in text
 
 
-def test_sprite_crash_fix_has_an_independent_installer_choice() -> None:
+def test_sprite_crash_fix_is_included_in_the_required_patch() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
     assert product["sprite_component_name"] == "Pre-battle Screen Crash Fix"
-    assert 'Var SpriteCheck' in text and 'Var SpriteSelected' in text
-    assert '${NSD_CreateCheckbox} 12 154 295 24 "${PRODUCT_SPRITE_COMPONENT_NAME}"' in text
+    assert 'Var SpriteSelected' in text
     assert '"/SPRITEFIX="' in text
-    assert '${NSD_GetState} $SpriteCheck' in text
     assert 'payload-scroll-sprite-off' in text
     assert 'Pre-battle Screen Crash Fix requires Terrain Movement Fix' not in text
-    assert '${NSD_SetText} $PreviewText "Fixes a crash that can occur on the pre-battle screen during the campaign."' in text
-    assert '!insertmacro CHECK_PREVIEW_HOVER $SpriteCheck "sprite"' in text
-    assert '${NSD_SetText} $PreviewTitle "Pre-battle Screen Crash Fix"' in text
-    assert 'File /oname=sprite-clipping.bmp' in text
     image = (ROOT / "assets" / "sprite-clipping.bmp").read_bytes()
     assert image[:2] == b"BM"
     assert int.from_bytes(image[18:22], "little") == 480
@@ -261,41 +240,35 @@ def test_sprite_crash_fix_has_an_independent_installer_choice() -> None:
 def test_fast_computer_moves_is_an_independent_optional_choice() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
-    assert product["fast_component_name"] == "Fast Computer Moves Option"
+    assert product["fast_component_name"] == "Slow Computer Moves Option"
     assert 'StrCpy $FastSelected "0"' in text
     control_rect(text, "Checkbox", "${PRODUCT_FAST_COMPONENT_NAME}")
     assert '"/FASTMOVESFIX="' in text
     assert '${NSD_GetState} $FastCheck' in text
     assert '!insertmacro CHECK_PREVIEW_HOVER $FastCheck "fast"' in text
-    assert '${NSD_SetText} $PreviewTitle "Fast Computer Moves Option"' in text
-    assert ('${NSD_SetText} $PreviewText "Adds an option to the campaign tray. '
-            'When turned off, AI turns play at reduced speed so you can follow '
-            'where the AI has moved."') in text
+    assert '${NSD_SetText} $PreviewTitle "${PRODUCT_FAST_COMPONENT_NAME}"' in text
+    assert ('The game normally speeds through the AI turn. This adds a campaign option '
+            'to slow down AI moves so you can see what each faction is doing.') in text
     assert 'payload-fast-only' in text and 'payload-scroll-sprite-off-fast' in text
     assert 'fast_moves_fix=$FastSelected' in text
     assert 'File /oname=fast-computer-moves.bmp' in text
 
 
-def test_tutorial_resolution_is_a_recommended_independent_choice() -> None:
+def test_tutorial_resolution_is_included_in_the_required_patch() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
     assert product["tutorial_component_name"] == "Campaign Tutorial Resolution Fix"
     assert 'StrCpy $TutorialSelected "1"' in text
-    assert '${NSD_CreateCheckbox} 12 184 295 24 "${PRODUCT_TUTORIAL_COMPONENT_NAME}"' in text
     assert '"/TUTORIALFIX="' in text
     assert 'tutorial_fix=$TutorialSelected' in text
     assert 'StrCpy $TutorialSelected "0"' in (ROOT / "installer-uninstall.nsh").read_text(encoding="utf-8")
-    assert '${NSD_GetState} $TutorialCheck' in text
-    assert '!insertmacro CHECK_PREVIEW_HOVER $TutorialCheck "tutorial"' in text
-    assert '${NSD_SetText} $PreviewText "Fixes the campaign tutorial resetting your strategy map resolution to 800x600."' in text
-    assert 'File /oname=campaign-tutorial-resolution.bmp' in text
 
 
 def test_unit_balance_is_an_optional_independent_choice() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
     support = (ROOT / "installer-support.nsh").read_text(encoding="utf-8")
-    assert product["economy_component_name"] == "120-Man Unit Balance Fix"
+    assert product["economy_component_name"] == "Huge Unit Size Cost Fix"
     assert 'StrCpy $EconomySelected "0"' in text
     control_rect(text, "Checkbox", "${PRODUCT_ECONOMY_COMPONENT_NAME}")
     assert '${NSD_GetState} $EconomyCheck' in text
@@ -313,7 +286,7 @@ def test_campaign_zoom_is_an_independent_optional_choice() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
     support = (ROOT / "installer-support.nsh").read_text(encoding="utf-8")
-    assert product["zoom_component_name"] == "Persistent Campaign Zoom Option"
+    assert product["zoom_component_name"] == "Keep Campaign Zoom Option"
     assert 'StrCpy $ZoomSelected "0"' in text
     control_rect(text, "Checkbox", "${PRODUCT_ZOOM_COMPONENT_NAME}")
     assert '${NSD_GetState} $ZoomCheck' in text
@@ -324,53 +297,38 @@ def test_campaign_zoom_is_an_independent_optional_choice() -> None:
     assert 'StrCpy $ZoomSelected "0"' in (ROOT / "installer-uninstall.nsh").read_text(encoding="utf-8")
 
 
-def test_keybinding_customisation_is_an_independent_optional_choice() -> None:
+def test_keybinding_customisation_is_part_of_the_required_patch() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
     support = (ROOT / "installer-support.nsh").read_text(encoding="utf-8")
     assert product["key_component_name"] == "Extended Keybinding Support"
-    assert 'StrCpy $KeySelected "0"' in text
-    assert '${If} $KeySelected == "1"\n        ${NSD_Check} $KeyCheck' in text
-    control_rect(text, "Checkbox", "${PRODUCT_KEY_COMPONENT_NAME}")
-    assert '${NSD_GetState} $KeyCheck' in text
-    assert '!insertmacro CHECK_PREVIEW_HOVER $KeyCheck "key"' in text
-    assert 'File /oname=keybinding-customisation.bmp' in text
-    assert 'StrCpy $1 "$PLUGINSDIR\\keybinding-customisation.bmp"' in text
+    assert '$KeyCheck' not in text
+    assert 'PRODUCT_KEY_COMPONENT_NAME' not in text
+    assert 'keybinding-customisation.bmp' not in text
+    assert '$KeySelected' not in text.split('Function ReadOptionalChoices', 1)[1].split('FunctionEnd', 1)[0]
     assert 'key_fix=$KeySelected' in support
     assert '/KEYFIX=$KeySelected' in support
     assert 'StrCpy $KeySelected "0"' in (ROOT / "installer-uninstall.nsh").read_text(encoding="utf-8")
 
 
-def test_character_parchment_is_a_recommended_independent_choice() -> None:
+def test_character_parchment_is_included_in_the_required_patch() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
     assert product["parchment_component_name"] == "Character Parchment Fix"
     assert 'StrCpy $ParchmentSelected "1"' in text
-    assert '${NSD_CreateCheckbox} 12 244 295 24 "${PRODUCT_PARCHMENT_COMPONENT_NAME}"' in text
     assert '"/PARCHMENTFIX="' in text
     assert 'parchment_fix=$ParchmentSelected' in text
     assert 'StrCpy $ParchmentSelected "0"' in (ROOT / "installer-uninstall.nsh").read_text(encoding="utf-8")
-    assert '${NSD_GetState} $ParchmentCheck' in text
-    assert '!insertmacro CHECK_PREVIEW_HOVER $ParchmentCheck "parchment"' in text
-    assert 'Character Parchment Fix' in (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "parchment background behind character attributes" in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
-def test_name_corrections_are_a_separate_recommended_choice_and_parchment_has_preview() -> None:
+def test_name_corrections_are_passed_to_the_installer_helper() -> None:
     product = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))
     text = script_text()
     assert product["name_component_name"] == "Name and Title Fix"
     assert 'Sicilian and English name corrections are included with any selected fix' not in text
-    assert '${NSD_CreateCheckbox} 12 274 295 24 "${PRODUCT_NAME_COMPONENT_NAME}"' in text
-    assert '${NSD_GetState} $NameCheck' in text
-    assert '!insertmacro CHECK_PREVIEW_HOVER $NameCheck "name"' in text
     assert 'name_fix=$NameSelected' in (ROOT / "installer-support.nsh").read_text(encoding="utf-8")
     assert '/NAMEFIX=$NameSelected' in (ROOT / "installer-support.nsh").read_text(encoding="utf-8")
-    assert 'File /oname=character-parchment.bmp' in text
-    assert 'StrCpy $1 "$PLUGINSDIR\\character-parchment.bmp"' in text
-    assert 'Restores the parchment background behind character attributes.' in text
-    assert 'File /oname=name-and-title.bmp' in text
-    assert 'StrCpy $1 "$PLUGINSDIR\\name-and-title.bmp"' in text
-    assert 'Corrects Sicilian and Welsh character names and titles, and faction titles in marriage letters.' in text
 
 
 def test_engine_drives_inspect_install_and_restore_with_uninstaller() -> None:
@@ -393,7 +351,56 @@ def test_engine_drives_inspect_install_and_restore_with_uninstaller() -> None:
     assert 'FileWriteUTF16LE /BOM $RequestHandle' in text
     assert '$ChildStatus == "4"' in text
     assert 'result=completed_with_warning child_exit=$ChildStatus' in text
-    assert 'The patch does not need to be removed again.' in text
+
+
+def test_removal_warning_distinguishes_finished_removal_from_pending_cleanup() -> None:
+    failure = script_text().split("Function un.Fail\n", 1)[1].split("FunctionEnd", 1)[0]
+    messages = failure.split("Call un.ExplainFailure", 1)[1]
+    completed, warnings = messages.split('${ElseIf} $RemovalRestored == "1"', 1)
+    log_only, incomplete = warnings.split('${ElseIf} $ChildStatus == "3"', 1)
+    cleanup, failed = incomplete.split("${Else}", 1)
+    assert '${If} $ChildStatus == "4"' in completed
+    assert "The patch was removed. Some backup files may still be in the game folder. You don't need to do anything else." in completed
+    assert "The patch was removed. ${SETUP_LOG_FAILURE}" in log_only
+    assert "SetErrorLevel 4" in completed and "SetErrorLevel 4" in log_only
+    assert "Your game files were restored. Run the uninstaller again to finish cleanup." in cleanup
+    assert "SetErrorLevel 3" in cleanup
+    assert '"$PlayerMessage"' in failed and "SetErrorLevel 2" in failed
+    assert "The patch was removed." not in incomplete
+
+
+def test_setup_messages_share_write_failures_and_append_the_log_location_once() -> None:
+    text = script_text()
+    helper = (ROOT / "src/player_feedback.h").read_text(encoding="utf-8")
+    advice = "Free up some space on your Windows drive, then run setup again."
+    log = f"Setup could not save its log. {advice}"
+    assert f'!define SETUP_LOG_FAILURE "{log}"' in text
+    assert f'!define SETUP_TEMP_FAILURE "Setup could not write to its temporary folder. {advice}"' in text
+    assert f'return "{log}";' in helper
+    for reason, message in (
+        ("ui_extraction_failed", "SETUP_TEMP_FAILURE"),
+        ("engine_directory_resolution_failed", "SETUP_TEMP_FAILURE"),
+        ("engine_extraction_failed", "SETUP_TEMP_FAILURE"),
+        ("engine_request_open_failed", "SETUP_TEMP_FAILURE"),
+        ("engine_request_write_failed", "SETUP_TEMP_FAILURE"),
+        ("uninstaller_generation_failed", "SETUP_TEMP_FAILURE"),
+        ("console_log_open_failed", "SETUP_LOG_FAILURE"),
+        ("console_log_flush_failed", "SETUP_LOG_FAILURE"),
+        ("helper_log_missing", "SETUP_LOG_FAILURE"),
+    ):
+        before = text.split('StrCpy $InstallError "error=' + reason, 1)
+        assert len(before) == 2 and before[0].rstrip().endswith('StrCpy $PlayerMessage "${%s}"' % message), reason
+    assert "Part of setup could not start. Your antivirus may have blocked it." in text
+    assert 'StrCpy $PlayerMessage "Setup could not confirm the result. Setup log: $LogDirectory"' in text
+    for message in (
+        "The patch could not check its backup files. Don't delete anything from the game folder. Setup log:",
+        "Windows' record of the patch has changed. Don't delete anything from the game folder. Setup log:",
+        "The patch could not finish. Don't delete anything from the game folder. Setup log:",
+    ):
+        assert helper.count(f'return "{message}";') == 1
+    assert "$LogDirectory" not in helper
+    assert 'StrCpy $0 "$PlayerMessage" 10 -10' in text
+    assert text.count('StrCpy $PlayerMessage "$PlayerMessage $LogDirectory"') == 1
 
 
 def test_finish_badges_have_hover_images_and_current_links() -> None:
@@ -408,41 +415,53 @@ def test_finish_badges_have_hover_images_and_current_links() -> None:
     assert 'ExecShell "open" "${PRODUCT_KOFI_URL}"' in text
 
 
-def test_collection_patch_wizard_uses_exact_shogun_sibling_wording() -> None:
+def test_collection_patch_wizard_uses_current_wording() -> None:
     text = script_text()
 
-    assert '!define MUI_ABORTWARNING_TEXT "Are you sure you want to quit the Unofficial Medieval: Total War Collection Patch Setup?"' in text
-    assert '!define MUI_WELCOMEPAGE_TITLE "Install Unofficial Medieval Total War Collection Patch"' in text
-    assert '!define MUI_WELCOMEPAGE_TEXT "This installer patches your existing Medieval: Total War Collection folder."' in text
-    assert '!define MUI_FINISHPAGE_TEXT "Selected options were applied to your game. Have fun!"' in text
-    assert '!insertmacro MUI_HEADER_TEXT "Select patches" "Recommended options are selected by default. Hover over an option for more information."' in text
+    assert '!define MUI_ABORTWARNING_TEXT "Are you sure you want to quit ${PRODUCT_SETUP_CAPTION}?"' in text
+    assert '!define MUI_WELCOMEPAGE_TITLE "Install ${PRODUCT_NAME}"' in text
+    assert '!define MUI_WELCOMEPAGE_TEXT "This patch adds fixes, better performance and optional features to Medieval: Total War Collection."' in text
+    assert '!define MUI_FINISHPAGE_TEXT "Your game is patched and ready to play. Have fun!"' in text
+    assert '!insertmacro MUI_HEADER_TEXT "Choose your options" "Hover over an option to see what it does."' in text
     assert '${NSD_CreateLabel} 0 0 100% 18 "Game folder"' in text
     assert '"Safety"' not in text
-    assert '"Terrain Movement Fix"' in text
-    assert "Installs dgVoodoo2 to fix click-to-move and drag-formation issues on modern Windows systems." in text
-    assert "Windows XP is not supported." in text
-    assert "SetCtlColors $PreviewWarningText FF0000 F0F0F0" in text
+    assert '${NSD_SetText} $PreviewTitle "${PRODUCT_NAME}"' in text
+    assert "Windows XP is not supported." not in text
+    assert "$PreviewWarningText" not in text
+    assert "Improves performance and fixes crashes, unit movement and graphics problems." in text
+    assert "This removes the patch and restores your original game files. Your saves will be kept." in text
+    assert "Installing the patch and your chosen options..." in text
+    assert 'DetailPrint "Installation complete."' in text
+    assert 'DetailPrint "Windows will ask for permission to update an older version of the patch."' in text
+    assert 'DetailPrint "Removing the patch from: $INSTDIR"' in text
+    assert 'DetailPrint "Your game and saves will be kept."' in text
+    assert 'DetailPrint "The patch has been removed."' in text
+    assert 'Your original game files have been restored and your saves have been kept.' in text
+    assert 'DetailPrint "Setup log: $LogDirectory"' in text
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     repository = "LouieWoolger/medieval-total-war-collection-unofficial-patch"
-    assert readme.startswith("# Unofficial Medieval: Total War Collection Patch\n")
+    assert '<img src=".github/banner_07.png" alt="Vundult\'s M:TW Patch"' in readme
+    assert (ROOT / ".github" / "banner_07.png").is_file()
     assert f"https://img.shields.io/github/downloads/{repository}/total?style=for-the-badge" in readme
     assert f"https://img.shields.io/github/v/release/{repository}?style=for-the-badge" in readme
     assert "https://img.shields.io/discord/1505490825889579018?style=for-the-badge" in readme
     assert "https://img.shields.io/badge/Ko--fi-Support-FF5F5F?style=for-the-badge" in readme
-    assert "An installer for Medieval: Total War Collection on GOG and Steam." in readme
-    assert "The installer looks for `Medieval_TW.exe`" in readme
-    assert "- Terrain Movement Fix - installs dgVoodoo2 to fix click-to-move and drag-formation issues on modern Windows systems." in readme
-    assert "Windows XP through Windows 11" in readme
-    assert "The Terrain Movement Fix requires Windows 7 or later." in readme
-    assert "Run `Uninstall Unofficial Medieval Patch.exe` in your game folder." in readme
-    assert "Unofficial Medieval Total War Collection Patch.exe" in readme
+    assert "An unofficial patch for **Medieval: Total War Collection** on Steam and GOG." in readme
+    assert "choose the folder that contains `Medieval_TW.exe`" in readme
+    assert "dgVoodoo" not in readme
+    assert "Windows XP SP3 or later" in readme
+    assert "build.ps1 -NativeTerrain" in readme
+    assert "Run `Uninstall Vundult's MTW Patch.exe` in your game folder." in readme
+    assert "Vundult's MTW Patch.exe" in readme
     assert [line for line in readme.splitlines() if line.startswith("## ")] == [
-        "## Included Fixes",
+        "## What it fixes",
+        "## Optional features",
         "## Requirements",
-        "## Usage",
-        "## Uninstalling",
-        "## Building from Source",
+        "## Install",
+        "## Uninstall",
+        "## Help",
+        "## Build from source",
     ]
     for bloated_section in (
         "## Supported game build",
@@ -496,5 +515,36 @@ def test_native_helper_resources_and_source_build_are_explicit() -> None:
     resource_version = version_quad.replace(".", ",")
     assert f"FILEVERSION {resource_version}" in resource
     assert f"PRODUCTVERSION {resource_version}" in resource
-    assert 'Unofficial Medieval: Total War Collection Patch' in resource
+    for field in ("FileVersion", "ProductVersion"):
+        assert f'VALUE "{field}", "{product["version"]}\\0"' in resource
+    assert "Vundult's M:TW Patch" in resource
     assert 'medieval_fix_patcher.manifest' in resource
+
+
+def test_scaled_wizard_preserves_template_and_fits_both_client_areas() -> None:
+    text = script_text()
+    saved = re.findall(r"!insertmacro WizardRect (\d+)", text)
+    assert len(saved) == len(set(saved))
+    allocation = int(re.search(r"Function SaveWizardLayout\s+.*?System::Alloc (\d+)", text, re.S)[1])
+    assert allocation >= (1 + len(saved)) * 16
+    assert "MapWindowPoints(p0,p$HWNDPARENT" in text
+    assert "System::Free $WizardLayout" in text
+    assert "MapDialogRect(p$HWNDPARENT" in text
+    widths = re.findall(r"IntOp \$R0 \$FrameWidth \+ (\d+)", text)
+    heights = re.findall(r"IntOp \$R1 \$FrameHeight \+ (\d+)", text)
+    assert len(widths) == len(heights) == 2
+    panels = re.findall(r"SetWindowPos\(p\$Dialog,p0,i(\d+),i(\d+),i(\d+),i(\d+),i0x14\)", text)
+    assert len(panels) == 2
+    for i, name in enumerate(("ResizePatchWizard", "ResizeCompactWizard")):
+        body = text.split(f"Function {name}\n")[1].split("FunctionEnd")[0]
+        controls = re.findall(r"CompactWizardItem\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", body)
+        controls += re.findall(r"GetDlgItem \$0 \$HWNDPARENT (\d+)\s+System::Call 'user32::SetWindowPos\(p\$0,p0,i(\d+),i(\d+),i(\d+),i(\d+)", body)
+        assert {item[0] for item in controls} == set(saved)
+        width, height = int(widths[i]), int(heights[i])
+        x, y, w, h = map(int, panels[1-i])
+        assert x + w <= width and y + h <= height
+        for ident, left, top, cx, cy in controls:
+            assert int(left) + int(cx) <= width
+            assert int(top) + int(cy) <= height
+            if ident in ("1", "2", "3"):
+                assert int(top) > y + h

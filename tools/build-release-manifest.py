@@ -16,9 +16,8 @@ _runtime_spec = importlib.util.spec_from_file_location("mtw_runtime_platform", R
 _runtime_platform = importlib.util.module_from_spec(_runtime_spec)
 _runtime_spec.loader.exec_module(_runtime_platform)
 ASSET_NAMES = (
-    "medieval.ico", "welcome-finish.bmp", "compatibility.bmp", "campaign-scrolling.bmp", "character-parchment.bmp",
-    "name-and-title.bmp",
-    "sprite-clipping.bmp", "campaign-tutorial-resolution.bmp", "battle-unit-icons.bmp", "fast-computer-moves.bmp", "unit-balance.bmp", "campaign-zoom-option.bmp", "keybinding-customisation.bmp", "credits-illustration.bmp",
+    "Hammer-Seal.ico", "medieval.ico", "welcome-finish.bmp", "compatibility.bmp",
+    "fast-computer-moves.bmp", "unit-balance.bmp", "campaign-zoom-option.bmp",
     "discord-badge.bmp", "discord-badge-hover.bmp", "kofi-badge.bmp",
     "kofi-badge-hover.bmp",
 )
@@ -434,7 +433,7 @@ def verify_nsis_plugin_provenance(audit: dict, tools: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build a path-neutral manifest from actual build evidence.")
-    parser.add_argument("--installer", type=Path, default=ROOT / "dist/Unofficial Medieval Total War Collection Patch.exe")
+    parser.add_argument("--installer", type=Path, default=ROOT / "dist" / load_json(ROOT / "config/product.json")["output_filename"])
     parser.add_argument("--output", type=Path, default=ROOT / "dist/RELEASE_MANIFEST.json")
     parser.add_argument("--write-source-snapshot", type=Path)
     parser.add_argument("--source-snapshot", type=Path)
@@ -603,7 +602,7 @@ def main() -> int:
                      "battle_icon_component": product["battle_icon_component_name"],
                      "fast_component": product["fast_component_name"],
                      "economy_component": product["economy_component_name"],
-                     "zoom_component": product.get("zoom_component_name", "Persistent Campaign Zoom Option"),
+                     "zoom_component": product.get("zoom_component_name", "Keep Campaign Zoom Option"),
                      "key_component": product["key_component_name"],
                      "credits_component": product["credits_component_name"]},
         "installer": {"filename": installer.name, **file_record(installer),
@@ -634,7 +633,7 @@ def main() -> int:
             "terrain_proxy": scroll_sprite_off_fast_payload["files"]["D3D9.dll"],
             "standalone_proxy": fast_only_payload["files"]["D3D9.dll"],
             "stock_english_sha256": "A4ED1815E5BBE23DC0B4279AFB9398E1FABC6A9A1F2A014DB96F5F25E2B5B3DC",
-            "enabled_english_sha256": "2BC2C971F1AC2C564490A526C6E8B1AE255E2CECBC43B45EC0B6B45A8FDF0F5B",
+            "enabled_english_sha256": "75441A70B4693E6EDB14A8BF019389CE2DA3FA1C17F546C59450EDF34D215D65",
             "shipped_game_text_file": False,
         },
         "keep_campaign_zoom": {
@@ -642,8 +641,8 @@ def main() -> int:
             "default_installer_selection": False,
             "in_game_default_enabled": False,
             "stock_english_sha256": "A4ED1815E5BBE23DC0B4279AFB9398E1FABC6A9A1F2A014DB96F5F25E2B5B3DC",
-            "zoom_only_english_sha256": "F2724F3F76CABB6289C327229988CEADF04D1D820BFBC0E8D7BDE52207FBC3D3",
-            "fast_and_zoom_english_sha256": "F8A6A90167B5E2DD90B1482E9FB5BFBC5B1A64FA2DB4949A84C859BE46B2E78D",
+            "zoom_only_english_sha256": "62DC90E3AE9CF0E5EF2B794F38D734FF8BCF0471FE546750E3ADB3041C51C9EC",
+            "fast_and_zoom_english_sha256": "6BC289337E37EC5FA194D11A3C0C0415341395A8737D1BA6B27643651834E8A1",
             "runtime_variants": {name: variant["files"]["D3D9.dll"] for name, variant in zoom_payloads.items()},
             "shipped_game_text_file": False,
         },
@@ -715,10 +714,9 @@ def main() -> int:
             "shipped_game_executable": False,
         },
         "keybinding_customisation": {
-            "optional": True,
-            "default_installer_selection": False,
+            "optional": False,
+            "default_installer_selection": True,
             "independent_direct_executable_fix": True,
-            "preview": "keybinding-customisation.bmp",
             "shipped_game_executable": False,
         },
         "assets": {name: file_record(ROOT / "assets" / name) for name in ASSET_NAMES},

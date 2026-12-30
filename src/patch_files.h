@@ -248,6 +248,13 @@ static inline int patch_open_file(PatchGuard *g, const wchar_t *path, DWORD acce
     h=CreateFileW(native,access,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,NULL);
     if(h==INVALID_HANDLE_VALUE){code=GetLastError();if(absent&&patch_file_missing(code)){ok=1;goto done;}patch_error_set(e,"io_error","Could not open the pinned file.",code);goto done;}
     if(!patch_handle_info(h,0,&info,e)||!patch_final_path(g,h,path,&c,NULL,e))goto done;
+    /* Windows can grant DELETE and allow a rename on a read-only file,
+       then refuse disposition after its replacement has gone live. Check
+       the pinned object during both transaction preflight and commit. */
+    if((access&DELETE)&&(info.dwFileAttributes&FILE_ATTRIBUTE_READONLY)){
+        patch_error_set(e,"file_read_only","Cannot change a read-only file.",ERROR_ACCESS_DENIED);
+        goto done;
+    }
     *output=h;h=INVALID_HANDLE_VALUE;ok=1;
 done:if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);patch_context_close(&c);return ok;
 }

@@ -588,6 +588,22 @@ int wmain(int argc, wchar_t **argv) {
         printf("RESULT passed=%d failed=%d\n", passed, failed);
         return failed ? 1 : 0;
     }
+    if (argc == 4 && !wcscmp(argv[1], L"--case-alias")) {
+        PatchGuard guard = {0};
+        MedievalIdentity identity = {0};
+        char *alias = NULL;
+        size_t size;
+        ok = patch_guard_open(&guard, argv[2], &error) && medieval_identity_open(&identity, &guard, &error) &&
+             patch_wide_to_utf8(&identity.context, argv[3], wcslen(argv[3]), &alias, &size, &error);
+        if (ok) {
+            int same = medieval_pinned_case_alias(&identity, alias);
+            guard.identity[0] ^= 1;
+            printf("%d %d\n", same, medieval_pinned_case_alias(&identity, alias));
+        }
+        medieval_identity_close(&identity);
+        patch_guard_close(&guard);
+        return ok ? 0 : 2;
+    }
     if (argc >= 3 && (!wcscmp(argv[1], L"--identity") || !wcscmp(argv[1], L"--receipt") ||
                       !wcscmp(argv[1], L"--journal") || !wcscmp(argv[1], L"--draft") ||
                       !wcscmp(argv[1], L"--installed-registry") || !wcscmp(argv[1], L"--archive"))) {

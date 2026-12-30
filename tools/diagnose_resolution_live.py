@@ -121,12 +121,22 @@ def main() -> int:
             "battle_dimensions": [dword(0x007A2780), dword(0x007A2784)],
             "active_strategy_index": dword(0x00E7D1F0),
             "stored_strategy_index": dword(0x00E77B04),
+            "active_battle_index": dword(0x00E7D1F4),
+            "stored_battle_index": dword(0x00E77B08),
+            "strategy_step_bytes": read(0x0070CB7B, 20).hex(),
+            "battle_step_bytes": read(0x0070CD4B, 20).hex(),
             "strategy_mode_pick_hook_bytes": read(0x006DE981, 6).hex(),
             "record_count": record_count,
             "records": records,
             "strategy_selectors": selectors(strategy_begin, strategy_count),
             "battle_selectors": selectors(battle_begin, battle_count),
         }
+        for row in ("strategy", "battle"):
+            stops = {}
+            for item in snapshot[f"{row}_selectors"]:
+                size = item["width"], item["height"]
+                item["dimension_index"] = stops.setdefault(size, len(stops))
+            snapshot[f"{row}_distinct_dimensions"] = len(stops)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({
@@ -134,6 +144,10 @@ def main() -> int:
             "strategy_dimensions": snapshot["strategy_dimensions"],
             "active_strategy_index": snapshot["active_strategy_index"],
             "stored_strategy_index": snapshot["stored_strategy_index"],
+            "active_battle_index": snapshot["active_battle_index"],
+            "stored_battle_index": snapshot["stored_battle_index"],
+            "strategy_distinct_dimensions": snapshot["strategy_distinct_dimensions"],
+            "battle_distinct_dimensions": snapshot["battle_distinct_dimensions"],
             "matching_1920_modes": [
                 entry for entry in snapshot["strategy_selectors"]
                 if entry["width"] == 1920

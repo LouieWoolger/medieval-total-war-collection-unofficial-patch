@@ -21,6 +21,7 @@ param(
     [string]$TestDirectory = '',
     [string]$ZoomBuildManifest = '',
     [string]$CreditsBuildManifest = '',
+    [switch]$NativeTerrain,
     [switch]$SkipR185Build
 )
 
@@ -70,6 +71,9 @@ function Build-NativeHelper {
     $compilerFlags = @('-std=c99','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0501','-Os','-Wall','-Wextra','-Werror',
         '-municode','-static','-static-libgcc','-Wl,--subsystem,console:5.1',
         '-Wl,--no-insert-timestamp')
+    if ($NativeTerrain) {
+        $compilerFlags += @('-DMTW_NATIVE_PACKAGE=1',('-I' + (Join-Path $nativeFolder 'terrain')))
+    }
     $prefix = @()
     $libexec = Join-Path (Split-Path -Parent $compilerBin) ('libexec\gcc\' + $triple.Trim() + '\' + $compilerVersion.Trim())
     if (Test-Path -LiteralPath (Join-Path $libexec 'cc1.exe') -PathType Leaf) { $prefix = @('-B',($libexec + '\')) }
@@ -200,6 +204,41 @@ try {
     $env:MTW_TEST_C_BACKEND = '1'
     & (Join-Path $root 'tools\generate-product-nsh.ps1')
     Invoke-LoggedCommand $python @($manifestScript,'--write-source-snapshot',$sourceSnapshot) 'source-snapshot.log'
+    if ($NativeTerrain) {
+        $nativeFolder = Join-Path $BuildDirectory 'native-payload'
+        $nativePackager = Join-Path $root 'tools\native-package.py'
+        Invoke-LoggedCommand $python @($nativePackager,$nativeFolder,'--gcc',$gcc) 'native-payload.log'
+        Build-NativeHelper
+        $env:NSISDIR = $nsisDataDirectory
+        Invoke-LoggedCommand $makeNsis @('/NOCONFIG','/V3',('/DOUTPUT_FILE=' + $installer),
+            ('/DNATIVE_HELPER=' + $nativeHelper),('/DNATIVE_PAYLOAD=' + $nativeFolder),
+            (Join-Path $root 'installer.nsi')) 'makensis.log'
+        Invoke-LoggedCommand $python @($nativePackager,$nativeFolder,'--audit',$installer,
+            '--sevenzip',$sevenZip,'--helper',$nativeHelper) 'native-audit.log'
+        Invoke-LoggedCommand $python @((Join-Path $root 'tests\native_terrain_matrix.py'),
+            $nativeFolder,$gcc,$makeNsis) 'native-matrix.log'
+        Copy-Item -LiteralPath (Join-Path $root 'licenses\MinGW-w64-runtime.txt') -Destination (Join-Path $OutputDirectory 'MinGW-w64-runtime.txt')
+        $audit = Join-Path $nativeFolder 'package-audit.json'
+        Copy-Item -LiteralPath $audit -Destination (Join-Path $OutputDirectory 'INSTALLER_AUDIT.json')
+        Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $OutputDirectory 'LICENSE.txt')
+        Copy-Item -LiteralPath (Join-Path $root 'vendor\dust-fidelity\minhook\LICENSE.txt') -Destination (Join-Path $OutputDirectory 'MinHook-LICENSE.txt')
+        Invoke-LoggedCommand $python @($manifestScript,'--verify-source-snapshot',$sourceSnapshot) 'source-final.log'
+        $buildResult['installer_sha256'] = (Get-FileHash -LiteralPath $installer).Hash
+        ($buildResult.installer_sha256 + '  ' + $product.output_filename) | Set-Content (Join-Path $OutputDirectory 'SHA256SUMS.txt') -Encoding ascii
+        $buildResult['configuration'] = 'experimental-native-terrain'
+        $buildResult['game_tests'] = 'separate'
+        $buildResult['inputs'] = [ordered]@{}
+        foreach ($path in @($installer,$nativeHelper,$sourceSnapshot,$audit,$nativeBuildReport,
+              (Join-Path $ArtifactDirectory 'native-matrix.log'),
+              (Join-Path $nativeFolder 'features\feature-build-manifest.json'),
+              (Join-Path $nativeFolder 'terrain\feature-build-manifest.json'),
+              (Join-Path $nativeFolder 'terrain\native_proxies.h'))) {
+            $buildResult.inputs[$path] = Get-BuildFileRecord $path
+        }
+        $buildResult['result'] = 'pass'
+        Write-Output "Local native Terrain experiment built at $installer"
+        return
+    }
     Invoke-LoggedCommand $python @((Join-Path $root 'tools\validate-credits-hash-table.py')) 'credits-native-hash-table.log'
     Build-NativeHelper
     # Credits-OFF and Credits-ON proxies are built from the same source with
@@ -220,7 +259,7 @@ try {
     Invoke-LoggedCommand $python @($manifestScript,'--verify-source-snapshot',$sourceSnapshot) 'source-before-package.log'
 
     # Delete only known release products. Tests and build scratch use fresh directories.
-    foreach ($name in @([string]$product.output_filename,'Unofficial Medieval Total War Patch.exe','RELEASE_MANIFEST.json','SHA256SUMS.txt','INSTALLER_AUDIT.json','SOURCE_ATTRIBUTION.md')) {
+    foreach ($name in @([string]$product.output_filename,'Unofficial Medieval Total War Collection Patch.exe','Unofficial Medieval Total War Patch.exe','RELEASE_MANIFEST.json','SHA256SUMS.txt','INSTALLER_AUDIT.json','SOURCE_ATTRIBUTION.md')) {
         $path = Join-Path $OutputDirectory $name
         if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
     }
@@ -325,7 +364,7 @@ finally {
     try {
         $recordPath = Join-Path $ArtifactDirectory 'BUILD_RESULT.json'
         Write-BuildJson $recordPath $buildResult
-        if ($buildResult.result -eq 'pass') {
+        if ($buildResult.result -eq 'pass' -and !$NativeTerrain) {
             Write-BuildJson (Join-Path $root 'artifacts\latest-build.json') (Get-BuildFileRecord $recordPath)
         }
     }

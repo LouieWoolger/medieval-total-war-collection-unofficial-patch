@@ -19,7 +19,7 @@ from test_lifecycle_adversarial import tree_snapshot
 from registry_isolation import assert_empty_registration, read_registration, registration_name
 
 
-def build_c_engine(output: Path, *, isolated=False, source_name=None):
+def build_c_engine(output: Path, *, isolated=False, source_name=None, native_headers=None):
     source = ROOT / (source_name or ("tests/native_registry_override.c" if isolated else "src/medieval_fix_patcher.c"))
     assert source.is_file(), "The real C99 lifecycle entry point is not implemented"
     compiler = Path(os.environ["MTW_CC"])
@@ -46,6 +46,8 @@ def build_c_engine(output: Path, *, isolated=False, source_name=None):
                str(source), str(resource), "-ladvapi32", "-lrpcrt4", "-lversion", "-o", str(output)]
     if isolated:
         command.insert(1, '-DMTW_REGISTRY_ENGINE_SOURCE="../src/medieval_fix_patcher.c"')
+    if native_headers is not None:
+        command[1:1] = ["-DMTW_NATIVE_PACKAGE=1", "-I" + str(native_headers)]
     built = subprocess.run(command, capture_output=True, text=True, timeout=120, env=env)
     (output.parent / "compile.json").write_text(json.dumps(command, indent=2))
     (output.parent / "compile.stdout").write_text(built.stdout)
@@ -65,9 +67,16 @@ def c_engine(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def c_allocation_engine(tmp_path_factory):
+def c_allocation_engine(tmp_path_factory, c_engine):
+    # A fault harness built for the legacy wrapper cannot restore a native
+    # receipt. Use the exact package headers only when testing its helper.
+    headers = None
+    package = os.getenv("MTW_NATIVE_PACKAGE_DIR")
+    if package and c_engine.resolve() == (Path(package) / "medieval_fix_patcher.exe").resolve():
+        headers = Path(package) / "native-payload/terrain"
+        assert headers.is_dir()
     return build_c_engine(tmp_path_factory.mktemp("c-allocation-engine") / "medieval_fix_patcher.exe",
-                          source_name="tests/native_lifecycle.c")
+                          source_name="tests/native_lifecycle.c", native_headers=headers)
 
 
 def call(helper, game, operation="Install", fault=""):
@@ -105,6 +114,65 @@ def test_c_install_repair_restores_original_bytes_and_preserves_guid(c_engine, g
     assert relevant(game) == baseline
     assert not registry(game)
     assert not (game / STATE).exists() and not (game / UNINSTALL).exists()
+
+
+@pytest.mark.parametrize("operation", ["upgrade", "crash", "remove", "collision", "changed"])
+def test_c_pre_rename_uninstaller(c_engine, games, operation):
+    game = games("Vundult's test game")
+    baseline = relevant(game)
+    initial = require_ok(call(c_engine, game))
+    receipt = read_receipt(game)
+    assert receipt.pop("uninstaller_filename") == UNINSTALL
+    seal(receipt)
+    (game / STATE / "install-manifest.json").write_bytes(canonical_json(receipt).encode("utf-8"))
+    old = game / "Uninstall Unofficial Medieval Patch.exe"
+    current = game / UNINSTALL
+    current.rename(old)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_key(game), 0,
+                        winreg.KEY_SET_VALUE | winreg.KEY_WOW64_32KEY) as key:
+        for field, text in registry(game).items():
+            if isinstance(text, str):
+                updated = text.replace(UNINSTALL, old.name).replace("Vundult's M:TW Patch [", "Unofficial Medieval Patch [")
+                if updated != text:
+                    winreg.SetValueEx(key, field, 0, winreg.REG_SZ, updated)
+    require_ok(call(c_engine, game, "Verify"))
+    if operation in ("collision", "changed"):
+        path = current if operation == "collision" else old
+        path.write_bytes(b"keep this unrelated file")
+        before = tree_snapshot(game), registry(game)
+        assert call(c_engine, game)[0].returncode != 0
+        assert (tree_snapshot(game), registry(game)) == before
+        return
+    if operation in ("upgrade", "crash"):
+        if operation == "crash":
+            failed, _ = call(c_engine, game, fault="crash:before-commit")
+            assert failed.returncode == 97 and (game / TX / "journal.json").is_file()
+            assert not old.exists() and current.is_file()
+        else:
+            (game / ".umtwp-test-fixture").write_text("disposable C compatibility fixture")
+            before = tree_snapshot(game), registry(game)
+            failed, report = call(c_engine, game, fault="throw:before-commit")
+            assert failed.returncode == 2 and report["rollback"] == "verified"
+            assert (tree_snapshot(game), registry(game)) == before
+        assert require_ok(call(c_engine, game))["installation_id"] == initial["installation_id"]
+        assert current.is_file() and not old.exists()
+        assert registry(game)["UninstallString"] == f'"{current}"'
+        assert registry(game)["DisplayName"].startswith("Vundult's M:TW Patch [")
+        require_ok(call(c_engine, game, "Verify"))
+    require_ok(call(c_engine, game, "Restore"))
+    assert relevant(game) == baseline and not registry(game)
+    assert not old.exists() and not current.exists()
+
+
+
+def test_c_pre_rename_uninstaller_unrelated_file_is_preserved(c_engine, games):
+    game = games()
+    old = game / "Uninstall Unofficial Medieval Patch.exe"
+    old.write_bytes(b"unmanaged file")
+    require_ok(call(c_engine, game))
+    require_ok(call(c_engine, game, "Verify"))
+    require_ok(call(c_engine, game, "Restore"))
+    assert old.read_bytes() == b"unmanaged file"
 
 
 def test_c_retained_empty_container_supports_rollback_recovery_and_reinstall(c_engine, games):
@@ -153,13 +221,16 @@ def test_c_and_frozen_cpp_independent_install_repair_and_removal_match(c_engine,
     for helper, game in ((frozen_cpp, old), (c_engine, new)):
         require_ok(call(helper, game))
         require_ok(call(helper, game))
-    assert stable_receipt(read_receipt(old)) == stable_receipt(read_receipt(new))
+    current = read_receipt(new)
+    assert current.pop("uninstaller_filename") == UNINSTALL
+    assert stable_receipt(read_receipt(old)) == stable_receipt(current)
     assert registry(old)["ProductId"] == registry(new)["ProductId"]
     assert registry(old)["OwnerSid"] == registry(new)["OwnerSid"]
     for helper, game, baseline in zip((frozen_cpp, c_engine), (old, new), baselines):
         require_ok(call(helper, game, "Restore"))
         assert relevant(game) == baseline
         assert not registry(game) and not (game / UNINSTALL).exists()
+        assert not (game / "Uninstall Unofficial Medieval Patch.exe").exists()
 
 
 @pytest.mark.skipif(os.environ.get("MTW_RUN_LIFECYCLE_FAULTS") != "1", reason="explicit crash-test opt-in")
@@ -579,7 +650,7 @@ def test_linked_diagnostic_destination_keeps_protected_bytes(c_engine, games, li
 @pytest.mark.parametrize("placement", ["external", "dedicated-game-folder"])
 def test_guarded_diagnostics_still_append_operation_and_result(c_engine, games, placement):
     game = games()
-    directory = game.parent / "diagnostics" if placement == "external" else game / "Unofficial Medieval Patch Logs"
+    directory = game.parent / "diagnostics" if placement == "external" else game / "Vundult's MTW Patch Logs"
     directory.mkdir()
     log = directory / "operation.log"
     prefix = b"existing diagnostic history\r\n"

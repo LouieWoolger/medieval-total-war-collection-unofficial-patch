@@ -6,8 +6,12 @@
 #include <sddl.h>
 
 #define MEDIEVAL_PRODUCT_ID "unofficial-medieval-total-war-collection-patch"
-#define MEDIEVAL_PRODUCT_NAME "Unofficial Medieval: Total War Collection Patch"
-#define MEDIEVAL_UNINSTALL_NAME "Uninstall Unofficial Medieval Patch.exe"
+#define MEDIEVAL_PRODUCT_NAME "Vundult's M:TW Patch"
+#define MEDIEVAL_UNINSTALL_NAME "Uninstall Vundult's MTW Patch.exe"
+/* Preserve the original product ID, key prefix and prior uninstall identities for upgrades. */
+#define MEDIEVAL_PREVIOUS_UNINSTALL_NAME "Uninstall Unofficial Medieval Patch.exe"
+#define MEDIEVAL_PREVIOUS_DISPLAY_NAME "Unofficial Medieval Patch"
+#define MEDIEVAL_LEGACY_PRODUCT_NAME "Unofficial Medieval: Total War Collection Patch"
 #define PATCH_REGISTRY_PREFIX L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
 static const char *const patch_owned_registry_names[] = {
     "DisplayName",     "DisplayVersion",       "Publisher", "InstallLocation", "DisplayIcon",

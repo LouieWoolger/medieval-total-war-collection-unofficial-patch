@@ -414,3 +414,18 @@ def test_primary_origin_guard_notifies_owner_without_resolution_heuristics() -> 
     assert "primary_origin_guard_tests.exe" in build
     assert "primary_origin_guard_tests_exit = 0" in build
     assert build.count("'/EHa'") == 2
+
+
+def test_slow_moves_is_an_independent_opt_in():
+    source = (R185 / "source" / "campaign_fast_moves.c").read_text(encoding="utf-8")
+    native = source.split("#define MTW_MOVES_LABEL", 1)[1].split("#else", 1)[0]
+    assert '"Slow computer moves."' in native
+    assert '#define MTW_SPEED_PREFERENCE L"SlowComputerMoves"' in native
+    assert "#define MTW_SPEED_DEFAULT 0u" in native
+    assert "#define MTW_SPEED_FAST(checked) (!(checked))" in native
+    assert "mtw_store_preference(mtw_preference_name, mtw_speed_checked)" in source
+    assert "mtw_load_preference(mtw_preference_name, MTW_SPEED_DEFAULT)" in source
+    xl = (ROOT / "src" / "xl_text.h").read_text().split("mtw_xl_campaign_c95")[0]
+    for name in ("MOVES", "ZOOM", "BOTH"):
+        digest = re.search(rf'#define MTW_XL_{name}_HASH "([0-9A-F]{{64}})"', native)
+        assert digest and digest[1] in xl

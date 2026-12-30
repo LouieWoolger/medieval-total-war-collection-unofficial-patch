@@ -18,6 +18,8 @@ from test_lifecycle import (
 )
 from test_lifecycle_adversarial import tree_snapshot
 
+PREVIOUS_UNINSTALL = "Uninstall Unofficial Medieval Patch.exe"
+
 
 def test_scroll_only_fault_before_exe_stage_restores_original(games):
     game = games()
@@ -243,15 +245,22 @@ def test_changed_staged_copy_detected_before_transaction_publication(games, tmp_
     assert not registry(game)
 
 
-def test_v1_uncertain_wrapper_original_is_kept_for_restoration(games):
+def historical_v1(game, name):
     """Synthetic uncertain v1 receipt: archive is not authority to discard an original."""
-    game = games()
     installed(game)
     state = game / STATE
     original = b"unknown historical wrapper that must be preserved"
     (state / "originals").mkdir(exist_ok=True)
-    (state / "originals/ddraw.dll").write_bytes(original)
+    (state / "originals" / name).write_bytes(original)
     receipt = read_receipt(game)
+    # v1 requires five installed files. A native package alone has only one.
+    legacy = Path(__file__).resolve().parents[1] / "vendor/runtime"
+    manifest = json.loads((legacy / "payload-manifest.json").read_bytes())["files"]
+    for filename, entry in manifest.items():
+        assert digest(legacy / filename) == entry["sha256"]
+        assert (legacy / filename).stat().st_size == entry["length"]
+        shutil.copy2(legacy / filename, game / filename)
+        receipt["files"][filename].update(installed_sha256=entry["sha256"], installed_length=entry["length"])
     # A v1 installation predates both direct EXE fixes. Restore its stock
     # executable before synthesizing that historical receipt.
     shutil.copy2(state / "originals/Medieval_TW.exe", game / "Medieval_TW.exe")
@@ -269,19 +278,66 @@ def test_v1_uncertain_wrapper_original_is_kept_for_restoration(games):
     receipt["files"].pop("Loc/Eng/CHANGES.TXT")
     receipt.pop("fast_moves_fix_enabled", None)
     receipt["preinstall_mode"] = "r185"
-    receipt["files"]["ddraw.dll"].update(existed=True, original_sha256=hashlib.sha256(original).hexdigest().upper(),
-                                           original_length=len(original), snapshot_relative="originals/ddraw.dll",
-                                           sidecar_created=False, sidecar_relative="ddraw.dll.unofficial-patch.bak")
+    receipt["files"][name].update(
+        existed=True, original_sha256=hashlib.sha256(original).hexdigest().upper(),
+        original_length=len(original), snapshot_relative="originals/" + name,
+        sidecar_created=False, sidecar_relative=name + ".unofficial-patch.bak",
+    )
     (state / "install-manifest.json").write_text(json.dumps(receipt), encoding="utf-8-sig")
     (game / UNINSTALL).unlink()  # Model the legacy layout, which had no root uninstaller.
-    result, report = run("Install", game)
-    assert result.returncode == 0, report
-    assert read_receipt(game)["files"]["ddraw.dll"]["existed"] is True
-    assert (state / "originals/ddraw.dll").read_bytes() == original
+    return original, data_originals
+
+
+@pytest.mark.parametrize("name", ["ddraw.dll", "D3DImm.dll", "dgVoodoo_D3D9.dll", "dgVoodoo.conf"])
+def test_v1_uncertain_wrapper_original_is_kept_for_restoration(games, name):
+    game = games()
+    original, data_originals = historical_v1(game, name)
+    native = not (PAYLOAD / "ddraw.dll").is_file()
+    for _ in range(2):  # migration, then repair
+        result, report = run("Install", game)
+        assert result.returncode == 0, report
+        row = read_receipt(game)["files"][name]
+        assert row["existed"] is True
+        assert (game / STATE / "originals" / name).read_bytes() == original
+        if native:
+            if name.endswith(".dll"):
+                assert not (game / name).exists() and row["installed_sha256"] is None
+            else:
+                assert (game / name).read_bytes() == original
+        result, report = run("Verify", game)
+        assert result.returncode == 0, report
     result, report = run("Restore", game)
     assert result.returncode == 0, report
-    assert (game / "ddraw.dll").read_bytes() == original
+    assert (game / name).read_bytes() == original
     assert {relative: digest(game / relative) for relative in data_originals} == data_originals
+
+
+@pytest.mark.parametrize("change", ["live", "original", "metadata", "incomplete", "reintroduced"])
+def test_v1_native_migration_does_not_trust_changed_wrappers(games, change):
+    if (PAYLOAD / "ddraw.dll").is_file():
+        pytest.skip("native package only")
+    game = games()
+    original, _ = historical_v1(game, "ddraw.dll")
+    manifest = game / STATE / "install-manifest.json"
+    receipt = read_receipt(game)
+    if change == "reintroduced":
+        installed(game)
+        (game / "ddraw.dll").write_bytes(original)
+    elif change == "original":
+        (game / STATE / "originals/ddraw.dll").write_bytes(b"changed")
+    elif change == "incomplete":
+        receipt["files"]["ddraw.dll"].update(installed_sha256=None, installed_length=0)
+        manifest.write_text(json.dumps(receipt), encoding="utf-8-sig")
+    else:
+        live = game / "ddraw.dll"
+        live.write_bytes(b"another library")
+        if change == "metadata":
+            receipt["files"]["ddraw.dll"].update(installed_sha256=digest(live), installed_length=live.stat().st_size)
+            manifest.write_text(json.dumps(receipt), encoding="utf-8-sig")
+    before = tree_snapshot(game)
+    result, report = run("Install", game)
+    assert result.returncode != 0 and report["code"] in ("receipt_invalid", "wrapper_conflict"), report
+    assert tree_snapshot(game) == before
 
 
 def test_actual_v3_receipt_uninstalls_directly_with_new_helper(games):
@@ -305,6 +361,7 @@ def test_actual_v3_receipt_uninstalls_directly_with_new_helper(games):
     result, report = run("Restore", game)
     assert result.returncode == 0, (result.stdout, result.stderr, report)
     assert relevant(game) == before
+    assert not (game / PREVIOUS_UNINSTALL).exists()
     assert not (game / UNINSTALL).exists()
     assert not (game / STATE / "install-manifest.json").exists()
     assert not registry(game)
@@ -336,6 +393,7 @@ def test_published_v5_receipt_uninstalls_directly_with_new_helper(games, legacy_
     before = relevant(game)
     install_published_v5(game, legacy_v5_installer)
     result, report = run("Restore", game)
+    assert not (game / PREVIOUS_UNINSTALL).exists()
     assert result.returncode == 0, (result.stdout, result.stderr, report)
     assert relevant(game) == before
     assert not (game / STATE / "install-manifest.json").exists()
@@ -349,6 +407,7 @@ def test_published_v5_upgrade_preserves_partial_names_baseline(games, legacy_v5_
     before = relevant(game)
     install_published_v5(game, legacy_v5_installer)
     result, report = run("Install", game, terrain_fix=False, scroll_fix=True, sprite_fix=True)
+    assert (game / UNINSTALL).is_file() and not (game / PREVIOUS_UNINSTALL).exists()
     assert result.returncode == 0, (result.stdout, result.stderr, report)
     receipt = read_receipt(game)
     assert receipt["schema"] == "unofficial-medieval-total-war-patch-install-v8"

@@ -1,73 +1,89 @@
-# Unofficial Medieval: Total War Collection Patch
+<div align="center">
+
+<img src=".github/banner_07.png" alt="Vundult's M:TW Patch" width="900">
+
 [![Downloads](https://img.shields.io/github/downloads/LouieWoolger/medieval-total-war-collection-unofficial-patch/total?style=for-the-badge)](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/releases)
 [![Release](https://img.shields.io/github/v/release/LouieWoolger/medieval-total-war-collection-unofficial-patch?style=for-the-badge)](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/releases/latest)
 [![Discord](https://img.shields.io/discord/1505490825889579018?style=for-the-badge&logo=discord&label=Discord&color=5865F2)](https://discord.gg/zKbDADqWRC)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5F5F?style=for-the-badge&logo=ko-fi)](https://ko-fi.com/louiewoolger)
 
-An installer for Medieval: Total War Collection on GOG and Steam. It patches your existing game folder and lets you choose the fixes you want.
+</div>
 
-The installer looks for `Medieval_TW.exe`, makes a backup when it needs to change a file, and applies the selected options to your own install.
+An unofficial patch for **Medieval: Total War Collection** on Steam and GOG. It improves performance, fixes crashes, unit movement and graphics problems, and adds a few optional features.
 
-## Included Fixes
+Artwork by **Ekaterina Woolger**.
 
-**Recommended**:
+## What it fixes
 
-- Terrain Movement Fix - installs dgVoodoo2 to fix click-to-move and drag-formation issues on modern Windows systems.
-- Campaign Map Scroll Fix - Fixes campaign-map scrolling speed at high frame rates.
-- Pre-battle Screen Crash Fix - Fixes a crash that can occur on the pre-battle screen during the campaign.
-- Campaign Tutorial Resolution Fix - Fixes the campaign tutorial resetting your strategy map resolution to 800x600.
-- Character Parchment Fix - Restores the parchment background behind character attributes.
-- Battle Unit Portrait Fix - Fixes unit portraits disappearing from battle unit cards after Alt+Tab.
-- Name and Title Fix - Corrects Sicilian and Welsh character names and titles, and faction titles in marriage letters.
-- Credits Flash Fix - Fixes brief flashes of illustrations during the end credits.
+**Battles**
 
-**Optional**:
+- Units go where you click, and dragging out formations works properly.
+- Unit portraits no longer disappear after Alt+Tab.
+- Some units get their missing weapons and shields back.
+- Smoke and dust look right at high frame rates.
 
-- Fast Computer Moves Option - Adds an option to the campaign tray. When turned off, AI turns play at reduced speed so you can follow where the AI has moved.
-- Persistent Campaign Zoom Option - Adds an option to the campaign tray. When turned on, it will keep the map zoom level the same after ending year.
-- 120-Man Unit Balance Fix - Rebalances 120-man unit sizes so recruitment cost, upkeep cost, and training time remain consistent with the 60-man unit size setting.
-- Extended Keybinding Support - Allows a wider range of keys to be used in the game's key bindings.
+**Campaign**
+
+- The pre-battle screen no longer crashes.
+- The map scrolls at the right speed at high frame rates.
+- The tutorial no longer resets your resolution to 800x600.
+- The parchment background behind character attributes is back.
+- Sicilian and Welsh names and titles are corrected, along with faction titles in marriage letters.
+
+**General**
+
+- The game runs better, with less stuttering.
+- You can use a wider range of keys in the key bindings.
+- Illustrations no longer flash during the end credits.
+
+## Optional features
+
+- **Slow Computer Moves Option:** The game normally speeds through the AI turn. This adds a campaign option to slow down AI moves so you can see what each faction is doing.
+- **Keep Campaign Zoom Option:** The game normally resets your map zoom when you end the year. This adds a campaign option to keep it where you set it.
+- **Huge Unit Size Cost Fix:** The game normally doubles recruitment costs, upkeep and training times on the Huge unit size setting. This keeps them the same as on Default.
 
 ## Requirements
 
-- Windows XP through Windows 11
-- Medieval: Total War Collection from GOG or Steam
-- A game folder containing `Medieval_TW.exe`
+- Windows XP SP3 or later
+- Medieval: Total War Collection from Steam or GOG
 
-The Terrain Movement Fix requires Windows 7 or later.
+The patch also works with the XL 3.0 mod. If you add XL after the patch, run the patch installer again.
 
-## Usage
+## Install
 
-Download the latest installer from the [Releases](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/releases/latest) page.
+1. Close the game.
+2. Download the installer from the [latest release](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/releases/latest) and run it.
+3. Check the game folder. If it's wrong, choose the folder that contains `Medieval_TW.exe`.
+4. Tick the optional features you want, then click **Install**.
 
-Run:
+The installer isn't signed, so Windows may show a warning. Click **More info**, then **Run anyway**.
 
-```text
-Unofficial Medieval Total War Collection Patch.exe
-```
+To update the patch or change your options, run the latest installer again.
 
-The installer will try to find your Steam or GOG install automatically. If it picks the wrong folder, browse to the folder that contains `Medieval_TW.exe`.
+## Uninstall
 
-## Uninstalling
+Run `Uninstall Vundult's MTW Patch.exe` in your game folder. This restores your original game files and keeps your saves.
 
-Run `Uninstall Unofficial Medieval Patch.exe` in your game folder.
+## Help
 
-Uninstalling the patch will not delete your game or saved games.
+Ask on [Discord](https://discord.gg/zKbDADqWRC) or [open an issue](https://github.com/LouieWoolger/medieval-total-war-collection-unofficial-patch/issues). If setup failed, include the newest log from `%LOCALAPPDATA%\Vundult's MTW Patch\Logs`.
 
-## Building from Source
+## Build from source
 
-Build requirements:
+You need these installed and in your `PATH`:
 
-- Python 3.9 or newer with `pytest`, `Pillow`, and `pefile`
+- Python 3.9 or newer with `pefile`
 - NSIS 3.11 or newer
 - 7-Zip
-- w64devkit, or another MinGW-w64 toolchain that provides `i686-w64-mingw32` GCC and `windres.exe`
-- Visual Studio 2026 Build Tools with x86 C++ tools, plus LLVM `clang-cl`
+- LLVM 22.1.8
+- MSYS2 with 32-bit MinGW-w64 GCC 16.1.0
 
-Run:
+Use these LLVM and GCC versions. The build checks for an exact match.
+
+Run this from the repository folder:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -NativeTerrain -BuildDirectory ..\mtw-build
 ```
 
-The installer is written to `dist\Unofficial Medieval Total War Collection Patch.exe`.
+The installer is saved to `dist\Vundult's MTW Patch.exe`.

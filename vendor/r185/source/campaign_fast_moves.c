@@ -30,9 +30,29 @@
 #define MTW_ZOOM_TARGET_ADDRESS 0x008D6768u
 #define MTW_ZOOM_CAPTURE_CONTINUE 0x005FCB06u
 #define MTW_ZOOM_RESTORE_CONTINUE 0x005FCCD6u
+/* Native Terrain presents Slow. Keep the non-Terrain reference payloads
+ * byte-identical for historical receipt verification. */
+#ifdef MTW_NATIVE_TERRAIN
+#define MTW_MOVES_LABEL "Slow computer moves."
+#define MTW_SPEED_DEFAULT 0u
+#define MTW_SPEED_PREFERENCE L"SlowComputerMoves"
+#define MTW_SPEED_FAST(checked) (!(checked))
+#define MTW_LOCALE_HASH "75441A70B4693E6EDB14A8BF019389CE2DA3FA1C17F546C59450EDF34D215D65"
+#define MTW_LOCALE_ZOOM_HASH "62DC90E3AE9CF0E5EF2B794F38D734FF8BCF0471FE546750E3ADB3041C51C9EC"
+#define MTW_LOCALE_FAST_ZOOM_HASH "6BC289337E37EC5FA194D11A3C0C0415341395A8737D1BA6B27643651834E8A1"
+#define MTW_XL_MOVES_HASH "73B7AE123F97AFEEED2CE152D7C711CFB621D0F0D184046AE59E5E20B208A5FE"
+#define MTW_XL_ZOOM_HASH "2BAC9ABAB8F3BF15811DA242CD17227F6D81F483DD998D34F1313870B0668D8B"
+#define MTW_XL_BOTH_HASH "54E3EAE8A31F8F3EA6F2A0BD1037A3B8BD03CA8194FC12FB8FAE3A9B233E64A7"
+#else
+#define mtw_speed_checked mtw_fast_enabled
+#define MTW_MOVES_LABEL "Fast computer moves."
+#define MTW_SPEED_DEFAULT 1u
+#define MTW_SPEED_PREFERENCE L"FastComputerMoves"
+#define MTW_SPEED_FAST(checked) (checked)
 #define MTW_LOCALE_HASH "2BC2C971F1AC2C564490A526C6E8B1AE255E2CECBC43B45EC0B6B45A8FDF0F5B"
 #define MTW_LOCALE_ZOOM_HASH "F2724F3F76CABB6289C327229988CEADF04D1D820BFBC0E8D7BDE52207FBC3D3"
 #define MTW_LOCALE_FAST_ZOOM_HASH "F8A6A90167B5E2DD90B1482E9FB5BFBC5B1A64FA2DB4949A84C859BE46B2E78D"
+#endif
 
 typedef void (__thiscall *mtw_add_option_fn)(void *, unsigned char *, const char *);
 typedef void (__thiscall *mtw_click_option_fn)(void *, int, int);
@@ -42,7 +62,9 @@ typedef int (__thiscall *mtw_draw_text_fn)(void *, void *, const char *, int, in
 static mtw_add_option_fn mtw_original_add;
 static mtw_click_option_fn mtw_original_click;
 static mtw_draw_text_fn mtw_original_draw;
-static unsigned char mtw_fast_enabled = 1;
+/* The native preference is opt-in even on upgrade. Leave the old
+ * FastComputerMoves value untouched so rollback keeps its meaning. */
+static unsigned char mtw_speed_checked = MTW_SPEED_DEFAULT;
 static unsigned char mtw_zoom_enabled;
 static unsigned char mtw_fast_available;
 static unsigned char mtw_zoom_available;
@@ -65,7 +87,7 @@ static const unsigned char mtw_zoom_capture_bytes[] = {0xA0,0x98,0xD4,0x7C,0x00}
 static const unsigned char mtw_zoom_restore_bytes[] = {0xC7,0x05,0x68,0x67,0x8D,0x00,0x80,0xF3,0xFF,0xFF};
 static const wchar_t mtw_preference_key[] =
     L"Software\\LouieWoolger\\Medieval Total War Unofficial Patch";
-static const wchar_t mtw_preference_name[] = L"FastComputerMoves";
+static const wchar_t mtw_preference_name[] = MTW_SPEED_PREFERENCE;
 static const wchar_t mtw_zoom_preference_name[] = L"KeepCampaignZoom";
 static const char mtw_fast_key[] = "fast_moves";
 static const char mtw_zoom_key[] = "keep_zoom";
@@ -126,8 +148,14 @@ static int mtw_supported_inputs(void) {
 #endif
     if (!mtw_hash_file(path, hex, NULL)) return 0;
     mtw_fast_available = !strcmp(hex, MTW_LOCALE_HASH) ||
+#ifdef MTW_NATIVE_TERRAIN
+                         !strcmp(hex, MTW_XL_MOVES_HASH) || !strcmp(hex, MTW_XL_BOTH_HASH) ||
+#endif
                          !strcmp(hex, MTW_LOCALE_FAST_ZOOM_HASH);
     mtw_zoom_available = !strcmp(hex, MTW_LOCALE_ZOOM_HASH) ||
+#ifdef MTW_NATIVE_TERRAIN
+                         !strcmp(hex, MTW_XL_ZOOM_HASH) || !strcmp(hex, MTW_XL_BOTH_HASH) ||
+#endif
                          !strcmp(hex, MTW_LOCALE_FAST_ZOOM_HASH);
     if (!mtw_fast_available && !mtw_zoom_available) return 0;
     return !memcmp((void *)MTW_ADD_OPTION_ADDRESS, mtw_add_bytes, sizeof(mtw_add_bytes)) &&
@@ -174,21 +202,21 @@ static void __fastcall mtw_add_option_hook(void *panel, void *unused,
     if (flag == (unsigned char *)MTW_SHOW_MOVES_ADDRESS && key &&
         !strcmp(key, "show_moves")) {
         if (mtw_fast_available)
-            mtw_original_add(panel, &mtw_fast_enabled, mtw_fast_key);
+            mtw_original_add(panel, &mtw_speed_checked, mtw_fast_key);
         if (mtw_zoom_available)
             mtw_original_add(panel, &mtw_zoom_enabled, mtw_zoom_key);
     }
 }
 
 static void __fastcall mtw_click_option_hook(void *panel, void *unused, int x, int y) {
-    unsigned char before = mtw_fast_enabled;
+    unsigned char before = mtw_speed_checked;
     unsigned char before_zoom = mtw_zoom_enabled;
     (void)unused;
     mtw_original_click(panel, x, y);
-    if (mtw_fast_available && mtw_fast_enabled != before &&
+    if (mtw_fast_available && mtw_speed_checked != before &&
         (!*(const unsigned char *)MTW_SHOW_MOVES_ADDRESS ||
-         !mtw_store_preference(mtw_preference_name, mtw_fast_enabled)))
-        mtw_fast_enabled = before;
+         !mtw_store_preference(mtw_preference_name, mtw_speed_checked)))
+        mtw_speed_checked = before;
     if (mtw_zoom_available && mtw_zoom_enabled != before_zoom &&
         !mtw_store_preference(mtw_zoom_preference_name, mtw_zoom_enabled))
         mtw_zoom_enabled = before_zoom;
@@ -204,7 +232,7 @@ static int __fastcall mtw_draw_text_hook(void *font, void *unused, void *surface
     int result;
     (void)unused;
     if (!mtw_fast_available || *(const unsigned char *)MTW_SHOW_MOVES_ADDRESS || !text ||
-        strcmp(text, "Fast computer moves."))
+        strcmp(text, MTW_MOVES_LABEL))
         return mtw_original_draw(font, surface, text, x, y, width, height,
                                  align, display, extra);
     previous[0] = *red;
@@ -262,7 +290,7 @@ static void __cdecl mtw_move_increment_hook(void *sprite) {
         *(int32_t *)(action + 4), *(int32_t *)(action + 8),
         *(int32_t *)(action + 0x44), *(int32_t *)(action + 0x48),
         *counter, now, mtw_focused,
-        *(const unsigned char *)MTW_SHOW_MOVES_ADDRESS, mtw_fast_enabled);
+        *(const unsigned char *)MTW_SHOW_MOVES_ADDRESS, MTW_SPEED_FAST(mtw_speed_checked));
     if (!result.override) {
         ++*counter;
         return;
@@ -388,7 +416,7 @@ int mtw_campaign_fast_moves_install(void) {
     if (mtw_fast_available && (!QueryPerformanceFrequency(&mtw_qpc_frequency) ||
         mtw_qpc_frequency.QuadPart <= 0)) return 0;
     if (mtw_fast_available)
-        mtw_fast_enabled = mtw_load_preference(mtw_preference_name, 1u);
+        mtw_speed_checked = mtw_load_preference(mtw_preference_name, MTW_SPEED_DEFAULT);
     if (mtw_zoom_available)
         mtw_zoom_enabled = mtw_load_preference(mtw_zoom_preference_name, 0u);
     status = MH_Initialize();

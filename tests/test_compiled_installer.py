@@ -13,6 +13,7 @@ import time
 import re
 import uuid
 import sys
+import winreg
 
 import pytest
 from registry_isolation import (LEGACY_NAMES, read_registration, registration_name,
@@ -24,7 +25,8 @@ from windows_acl import deny_directory_right
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT_VERSION = json.loads((ROOT / "config" / "product.json").read_text(encoding="utf-8"))["version"]
-DIST_INSTALLER = Path(os.environ.get("MTW_TEST_INSTALLER", str(ROOT / "dist" / "Unofficial Medieval Total War Collection Patch.exe")))
+UNINSTALL = "Uninstall Vundult's MTW Patch.exe"
+DIST_INSTALLER = Path(os.environ.get("MTW_TEST_INSTALLER", str(ROOT / "dist" / "Vundult's MTW Patch.exe")))
 PAYLOAD = ROOT / "vendor" / "runtime"
 SUPPORTED_EXE_HASH = "23724B034F8C97094CECD5560F053864A475A88ADAD077C046B2BEB79331ACE5"
 SCROLL_EXE_HASH = "50829CD084355D81EC94D6F4489D1F60E2EF7FA92983D0EAD07D43832DEEF15B"
@@ -41,9 +43,9 @@ FIXED_HEROES_HASH = "B9BB6F6000BB426736F2E113A0D05331A014C8351AB0D8C1B3FD2FE1070
 FIXED_NAMES_HASH = "3421E5FE033FF3CD9D710FFA38F465B970060C4095C56B590C22AEDFEF4A6F15"
 FIXED_REGION_TITLES_HASH = "F75F5DAFE7319715C81ABE87AC9F6D1058944AC505DA53E3C015A7EB353BF1F7"
 STOCK_LOCALE_HASH = "A4ED1815E5BBE23DC0B4279AFB9398E1FABC6A9A1F2A014DB96F5F25E2B5B3DC"
-FAST_LOCALE_HASH = "2BC2C971F1AC2C564490A526C6E8B1AE255E2CECBC43B45EC0B6B45A8FDF0F5B"
-ZOOM_LOCALE_HASH = "F2724F3F76CABB6289C327229988CEADF04D1D820BFBC0E8D7BDE52207FBC3D3"
-FAST_ZOOM_LOCALE_HASH = "F8A6A90167B5E2DD90B1482E9FB5BFBC5B1A64FA2DB4949A84C859BE46B2E78D"
+FAST_LOCALE_HASH = "75441A70B4693E6EDB14A8BF019389CE2DA3FA1C17F546C59450EDF34D215D65"
+ZOOM_LOCALE_HASH = "62DC90E3AE9CF0E5EF2B794F38D734FF8BCF0471FE546750E3ADB3041C51C9EC"
+FAST_ZOOM_LOCALE_HASH = "6BC289337E37EC5FA194D11A3C0C0415341395A8737D1BA6B27643651834E8A1"
 
 
 pytestmark = pytest.mark.skipif(
@@ -128,7 +130,10 @@ def assert_registration(game: Path) -> None:
     values = read_registration(registration_name(game))
     assert values is not None
     assert Path(values["InstallLocation"][0]).resolve() == game.resolve()
-    assert values["UninstallString"][0] == f'"{game / "Uninstall Unofficial Medieval Patch.exe"}"'
+    assert values["DisplayName"][0].startswith("Vundult's M:TW Patch [")
+    assert values["DisplayVersion"] == (PRODUCT_VERSION, winreg.REG_SZ)
+    assert values["DisplayIcon"] == (f'"{game / UNINSTALL}",0', winreg.REG_SZ)
+    assert values["UninstallString"][0] == f'"{game / UNINSTALL}"'
 
 
 def run_installer(game: Path, *, installer_path: Path | None = None, cwd: Path | None = None,
@@ -139,7 +144,7 @@ def run_installer(game: Path, *, installer_path: Path | None = None, cwd: Path |
                   name_fix: bool | None = None,
                   fast_moves_fix: bool | None = None,
                   zoom_fix: bool | None = None,
-                  key_fix: bool | None = None,
+                  key_fix: bool | None = False,
                   credits_fix: bool | None = False,
                   economy_fix: bool | None = None,
                   battle_icon_fix: bool | None = None) -> subprocess.CompletedProcess[str]:
@@ -261,15 +266,19 @@ def test_compiled_balance_choice_installs_toggles_and_restores(tmp_path: Path) -
     assert sha256(save) == save_hash
 
 
-def test_compiled_keybinding_choice_installs_toggles_and_restores(tmp_path: Path) -> None:
-    game = new_game(tmp_path, "Independent keybinding option")
-    before = snapshot(game)
-    receipt_path = game / ".unofficial-medieval-total-war-patch" / "install-manifest.json"
+def executable_variants() -> list[dict]:
     spec = importlib.util.spec_from_file_location(
         "mtw_release_manifest", ROOT / "tools" / "build-release-manifest.py")
     manifest_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(manifest_module)
-    variants = manifest_module.supported_executable_variants()
+    return manifest_module.supported_executable_variants()
+
+
+def test_compiled_keybinding_default_and_legacy_silent_overrides(tmp_path: Path) -> None:
+    game = new_game(tmp_path, "Legacy silent keybinding switches")
+    before = snapshot(game)
+    receipt_path = game / ".unofficial-medieval-total-war-patch" / "install-manifest.json"
+    variants = executable_variants()
     key_only_hash = next(entry["sha256"] for entry in variants if
                          entry["key"] and not any(entry[name] for name in
                          ("scroll", "sprite", "tutorial", "ui", "economy", "laa")))
@@ -285,10 +294,11 @@ def test_compiled_keybinding_choice_installs_toggles_and_restores(tmp_path: Path
                                            "fast_moves_fix": None, "economy_fix": None,
                                            "zoom_fix": None, "key_fix": None})
     assert fresh_default.returncode == 0, (fresh_default.stdout, fresh_default.stderr)
-    assert sha256(game / "Medieval_TW.exe") == SCROLL_EXE_HASH
+    assert sha256(game / "Medieval_TW.exe") == scroll_key_hash
     fresh_receipt = json.loads(receipt_path.read_text(encoding="utf-8-sig"))
+    assert fresh_receipt["key_fix_enabled"] is True
     for choice in ("fast_moves_fix_enabled", "economy_fix_enabled",
-                   "zoom_fix_enabled", "key_fix_enabled"):
+                   "zoom_fix_enabled"):
         assert fresh_receipt[choice] is False
 
     enabled = run_installer(game, **options)
@@ -309,8 +319,8 @@ def test_compiled_keybinding_choice_installs_toggles_and_restores(tmp_path: Path
                                                   "credits_fix": None, "key_fix": None})
     assert omitted_on_reinstall.returncode == 0, (
         omitted_on_reinstall.stdout, omitted_on_reinstall.stderr)
-    assert sha256(game / "Medieval_TW.exe") == SCROLL_EXE_HASH
-    assert json.loads(receipt_path.read_text(encoding="utf-8-sig"))["key_fix_enabled"] is False
+    assert sha256(game / "Medieval_TW.exe") == scroll_key_hash
+    assert json.loads(receipt_path.read_text(encoding="utf-8-sig"))["key_fix_enabled"] is True
 
     removed = run_uninstaller(game)
     assert removed.returncode == 0, (removed.stdout, removed.stderr)
@@ -667,7 +677,7 @@ def process_has_exited(pid: int) -> bool:
 
 def run_uninstaller(game: Path, *, expect_removal: bool = True, cwd: Path | None = None,
                     registered: bool = False) -> subprocess.CompletedProcess[str]:
-    path = game / "Uninstall Unofficial Medieval Patch.exe"
+    path = game / UNINSTALL
     logs = game.parent / "diagnostics" / uuid.uuid4().hex
     logs.mkdir(parents=True)
     command = [str(path), "/S", f"/LOGDIR={logs}"]
@@ -839,6 +849,48 @@ def test_compiled_prior_explicit_credits_choice_survives_upgrade_and_repair(tmp_
     assert_empty_registration(registration_name(game))
 
 
+@pytest.mark.parametrize("previous_slot,override", ((False, None), (True, None), (False, True)))
+def test_compiled_first_install_recovery_keeps_credits_off(
+        tmp_path: Path, previous_slot: bool, override: bool | None) -> None:
+    game = new_game(tmp_path, "Interrupted first install")
+    before = snapshot(game)
+    # Scroll alone uses this manifest without installing a runtime.
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    shutil.copy2(PAYLOAD / "payload-manifest-fast-only.json", payload / "payload-manifest.json")
+    (game / ".umtwp-test-fixture").write_text("disposable recovery test\n")
+    remover = tmp_path / "remover.bin"
+    remover.write_bytes(b"private first-install fixture")
+    command = [os.environ["MTW_TEST_NATIVE_HELPER"], "--operation", "Install",
+               "--target", str(game), "--payload", str(payload), "--version", PRODUCT_VERSION,
+               "--uninstaller", str(remover), "--terrain-fix", "0", "--scroll-fix", "1",
+               "--sprite-fix", "0", "--tutorial-fix", "0", "--parchment-fix", "0",
+               "--name-fix", "0", "--fast-moves-fix", "0", "--zoom-fix", "0",
+               "--economy-fix", "0", "--credits-fix", "0", "--key-fix", "0",
+               "--battle-icon-fix", "0", "--test-fault", "crash:after-file-0"]
+    crashed = subprocess.run(command, capture_output=True, text=True, timeout=90,
+                             env=dict(os.environ, MTW_ENABLE_LIFECYCLE_FAULTS="1"))
+    assert crashed.returncode == 97, (crashed.stdout, crashed.stderr)
+    transaction = game / ".unofficial-medieval-total-war-patch-transaction"
+    journal = transaction / "journal.json"
+    receipt = game / ".unofficial-medieval-total-war-patch/install-manifest.json"
+    assert journal.is_file() and not receipt.exists()
+    if previous_slot:
+        journal.rename(transaction / "journal.json.mtw-previous")
+
+    recovered = run_installer(game, terrain_fix=False, scroll_fix=True, sprite_fix=False,
+                              name_fix=False, credits_fix=override)
+    assert recovered.returncode == 0, (recovered.stdout, recovered.stderr)
+    assert not transaction.exists()
+    assert sha256(game / "Medieval_TW.exe") == SCROLL_EXE_HASH
+    assert json.loads(receipt.read_text(encoding="utf-8-sig"))["credits_flash_fix_enabled"] is bool(override)
+    assert (game / "D3D9.dll").exists() is bool(override)
+    assert_registration(game)
+    assert run_uninstaller(game).returncode == 0
+    assert snapshot(game) == before
+    assert_empty_registration(registration_name(game))
+
+
 @pytest.mark.parametrize("operation,fault", (
     ("Install", "crash:after-file-0"),
     ("Restore", "crash:after-file-0"),
@@ -871,7 +923,7 @@ def test_compiled_normal_setup_retains_credits_through_pending_recovery(
     (game / ".umtwp-test-fixture").write_text("disposable packaged recovery test\n")
     command = [helper, "--operation", operation, "--target", str(game),
                "--payload", str(payload), "--version", PRODUCT_VERSION,
-               "--uninstaller", str(game / "Uninstall Unofficial Medieval Patch.exe"),
+               "--uninstaller", str(game / UNINSTALL),
                "--terrain-fix", "1", "--scroll-fix", "0", "--sprite-fix", "0",
                "--tutorial-fix", "0", "--parchment-fix", "0", "--name-fix", "0",
                "--fast-moves-fix", "0", "--zoom-fix", "0", "--economy-fix", "0",
@@ -1012,7 +1064,7 @@ def test_compiled_explicit_missing_exe_target_is_refused_without_redirection(
     assert snapshot(game) == before
     assert sha256(saved_exe) == SUPPORTED_EXE_HASH
     assert read_registration(registration_name(game)) is None
-    assert not (game / "Uninstall Unofficial Medieval Patch.exe").exists()
+    assert not (game / UNINSTALL).exists()
     if invalid_journal:
         assert journal.read_bytes() == b"invalid recovery metadata must not authorize writes"
 
@@ -1114,7 +1166,7 @@ def test_compiled_registered_quiet_uninstall_from_another_directory(tmp_path: Pa
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert snapshot(game) == before
     assert_empty_registration(registration_name(game))
-    assert not (game / "Uninstall Unofficial Medieval Patch.exe").exists()
+    assert not (game / UNINSTALL).exists()
     assert sentinel.read_bytes() == b"unrelated working directory"
 
 
@@ -1374,7 +1426,7 @@ def test_compiled_restricted_temp_round_trip(tmp_path: Path, monkeypatch: pytest
         assert any(line.startswith(verified_path) and line.endswith(r"\Un.exe")
                    for line in restore.stdout.splitlines())
 
-    assert not (game / "Uninstall Unofficial Medieval Patch.exe").exists()
+    assert not (game / UNINSTALL).exists()
     assert sentinel.read_bytes() == b"unrelated working directory"
 
 

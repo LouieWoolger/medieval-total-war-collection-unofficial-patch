@@ -29,7 +29,7 @@
 #error Feature-only proxy choices must be zero or one.
 #endif
 #if !MTW_ENABLE_FAST_MOVES && !MTW_ENABLE_ZOOM && !MTW_ENABLE_BATTLE_ICON_FIX && \
-    !MTW_ENABLE_CREDITS_FLASH_FIX
+    !MTW_ENABLE_CREDITS_FLASH_FIX && !defined(MTW_NATIVE_TERRAIN)
 #error Feature-only proxy must provide at least one selected fix.
 #endif
 
@@ -38,6 +38,11 @@ int mtw_campaign_fast_moves_install(void);
 #endif
 #if MTW_ENABLE_BATTLE_ICON_FIX
 #include "battle_icon_atlas_fix.h"
+#endif
+
+#ifdef MTW_NATIVE_TERRAIN
+#include "reshade_loader.h"
+void mtw_native_terrain_install(IDirect3D9 *api,HMODULE system_d3d9);
 #endif
 
 IDirect3D9 *WINAPI Direct3DCreate9(UINT sdk_version) {
@@ -62,9 +67,15 @@ IDirect3D9 *WINAPI Direct3DCreate9(UINT sdk_version) {
         if (!system_d3d9) return NULL;
         factory = (factory_fn)GetProcAddress(system_d3d9, "Direct3DCreate9");
         if (!factory) return NULL;
+#ifdef MTW_NATIVE_TERRAIN
+        mtw_load_reshade();
+#endif
     }
     result = factory(sdk_version);
     if (result) {
+#ifdef MTW_NATIVE_TERRAIN
+        mtw_native_terrain_install(result,system_d3d9);
+#endif
 #if MTW_ENABLE_CREDITS_FLASH_FIX
         (void)mtw_credits_flash_install_once();
 #endif

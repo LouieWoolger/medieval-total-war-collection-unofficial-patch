@@ -78,7 +78,7 @@ foreach ($name in $creditsVariants) {
     $runtimeVariants[$base + '-credits'] = $runtimeVariants[$base]
 }
 $runtimeVariants['payload-credits-only'] = @('payload-manifest.json','D3D9.dll')
-$uiNames = @('compatibility.bmp','campaign-scrolling.bmp','character-parchment.bmp','name-and-title.bmp','sprite-clipping.bmp','campaign-tutorial-resolution.bmp','battle-unit-icons.bmp','fast-computer-moves.bmp','unit-balance.bmp','campaign-zoom-option.bmp','keybinding-customisation.bmp','credits-illustration.bmp','discord-badge.bmp','discord-badge-hover.bmp','kofi-badge.bmp','kofi-badge-hover.bmp')
+$uiNames = @('compatibility.bmp','fast-computer-moves.bmp','unit-balance.bmp','campaign-zoom-option.bmp','discord-badge.bmp','discord-badge-hover.bmp','kofi-badge.bmp','kofi-badge-hover.bmp')
 $documentation = [ordered]@{'LICENSE.txt'='LICENSE';'MinGW-w64-runtime.txt'='licenses\MinGW-w64-runtime.txt'}
 $installerDocumentation = $documentation + @{'MinHook-LICENSE.txt'='vendor\dust-fidelity\minhook\LICENSE.txt'}
 $pluginNames = @('System.dll','nsDialogs.dll')
