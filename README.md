@@ -20,6 +20,8 @@ Artwork by **Ekaterina Woolger**.
 - Units go where you click, and dragging out formations works properly.
 - Unit portraits no longer disappear after Alt+Tab.
 - Some units get their missing weapons and shields back.
+- Fallen soldiers from some units no longer disappear.
+- Arquebusiers in the front rank kneel while they reload.
 - Smoke and dust look right at high frame rates.
 
 **Campaign**
@@ -47,7 +49,7 @@ Artwork by **Ekaterina Woolger**.
 - Windows XP SP3 or later
 - Medieval: Total War Collection from Steam or GOG
 
-The patch also works with the XL 3.0 mod. If you add XL after the patch, run the patch installer again.
+The patch also works with the XL 3.0 mod and its Tyberius 2.2 add-on. If you add either one after the patch, run the patch installer again.
 
 ## Install
 
