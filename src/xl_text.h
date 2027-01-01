@@ -25,6 +25,13 @@ static const MtwTextId mtw_xl_names[] = {
     {195289u, "9A014673830246D11DC9A9AB69A57B0A9BE2B366BFC9F71AF9CEDFE68186B590"},
     {195290u, "D8335872E7E1F11C5D2334DC04A0F1DDE94C43256FD545AC932A91ADBB2CED55"},
 };
+/* Tyberius 2.2 replaces only NAMES.TXT among the four managed XL
+   files. The earlier 2.0 table identifies an incomplete upgrade only. */
+static const MtwTextId mtw_tyberius_names[] = {
+    {187825u, "15444F5FD380438E764B93F02C0B09EF5AC64F23A174CEA1687E0B1528CB9F4E"},
+    {187826u, "C79E1029956319482C65538A0A4C15EBC945B6CA3000C565EFB2C5D5D8777B7E"},
+};
+static const MtwTextId mtw_tyberius_partial = {187661u, "D92D8CF904278EF8A9E7EF6A6D4F9C96EBB92BB8A09A2A62ED24332E21C09C49"};
 static const MtwTextId mtw_xl_titles[] = {
     {43609u, "B3F5D3B9F7B895F40D72EE66B7EAFA767C7961F1EB44CB30773ACD5F1DC4F9B9"},
     {43609u, "26E80505D5FBFB8F27DE113D731764B4B8B4E32BBB7D6506B9F19A92B6CE54DA"},
@@ -40,9 +47,23 @@ static inline void mtw_select_text(PatchFileRecord *record, const MtwTextId *id)
     record->length = id->length;
     memcpy(record->sha256, id->sha256, 65);
 }
+/* Resolve both pristine and repaired inputs to the same output, never
+   pairing a modified table with an output from a different edition. */
+static inline const MtwTextId *mtw_xl_output(int kind, const char *hash, uint64_t length) {
+    const MtwTextId *pair = mtw_xl_character[kind];
+    if (mtw_text_id(pair, hash, length) || mtw_text_id(pair + 1, hash, length))
+        return pair + 1;
+    if (pair == mtw_xl_names && (mtw_text_id(mtw_tyberius_names, hash, length) ||
+                                mtw_text_id(mtw_tyberius_names + 1, hash, length)))
+        return mtw_tyberius_names + 1;
+    return NULL;
+}
+static inline int mtw_xl_original(size_t index, const PatchFileRecord *file) {
+    return mtw_text_record(index == 6 ? mtw_xl_campaign : mtw_xl_character[index - 7], file) ||
+           (index == 8 && mtw_text_record(mtw_tyberius_names, file));
+}
 static inline int mtw_xl_pair(const PatchFileRecord *base, const PatchFileRecord *result, int kind) {
-    const MtwTextId *ids = mtw_xl_character[kind];
-    return (mtw_text_record(ids, base) || mtw_text_record(ids + 1, base)) &&
-           mtw_text_record(ids + 1, result);
+    const MtwTextId *output = base->exists ? mtw_xl_output(kind, base->sha256, base->length) : NULL;
+    return output && mtw_text_record(output, result);
 }
 #endif

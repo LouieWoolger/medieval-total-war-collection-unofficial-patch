@@ -1158,6 +1158,12 @@ static HRESULT WINAPI present_copy(IDirect3DDevice9 *dev,IDirect3DSurface9 *src,
     TRY(D(SetTextureStageState,0,D3DTSS_TEXCOORDINDEX,0));
     TRY(D(SetTextureStageState,0,D3DTSS_TEXTURETRANSFORMFLAGS,D3DTTFF_DISABLE));
     TRY(D(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_DISABLE));
+    /* Linear sampling at a scaled edge must never wrap to the opposite
+     * side of the screen. The saved state restores both game settings. */
+    if (menu) {
+        TRY(D(SetSamplerState,0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP));
+        TRY(D(SetSamplerState,0,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP));
+    }
     TRY(D(SetSamplerState,0,D3DSAMP_MINFILTER,menu ? D3DTEXF_LINEAR : D3DTEXF_POINT));
     TRY(D(SetSamplerState,0,D3DSAMP_MAGFILTER,menu ? D3DTEXF_LINEAR : D3DTEXF_POINT));
     TRY(D(SetSamplerState,0,D3DSAMP_MIPFILTER,D3DTEXF_NONE));
@@ -1293,6 +1299,56 @@ static int redirect(uintptr_t at,uintptr_t old,uintptr_t target) {
     memcpy(before+1,&a,4);
     memcpy(after+1,&b,4);
     return change(at,before,after,5);
+}
+
+/* F3F120 gives the first writer two references. One belongs to the
+ * caller and the other keeps the physical lock for subsequent writers.
+ * F3F090 releases the colour surface BEFORE trying to unlock it. End the
+ * batch while the old target is still alive, before even releasing the
+ * depth buffer. Never take a reference away from a drawing caller. */
+static int changing_target;
+
+static int begin_target_change(void) {
+    DWORD depth=GAME(DWORD,0xf440b4);
+    int direct=GAME(DWORD,0xf440b0)!=0;
+    if (changing_target || depth>1) return 0;
+    if (depth && (!DEVICE || !COLOUR || (!direct && !GAME(DWORD,0xf44098)))) return 0;
+    changing_target=1;
+    /* The normal unlock also uploads staged writes. For a lost device
+     * leave staging to the original discard path, which unlocks the
+     * staging surface itself without attempting an upload. */
+    if (depth && (direct || !GAME(DWORD,0xf44064)))
+        ((void (__cdecl *)(void))0xf3e8a0)();
+    return 1;
+}
+
+static int __stdcall change_target(unsigned width,unsigned height) {
+    if (!begin_target_change()) return 0;
+    int result=((int (__stdcall *)(unsigned,unsigned))0xf3ecc0)(width,height);
+    changing_target=0;
+    return result;
+}
+
+static void __cdecl close_target(void) {
+    if (!begin_target_change()) return;
+    ((void (__cdecl *)(void))0xf3ee90)();
+    changing_target=0;
+}
+
+static int install_target_completion(void) {
+    const BYTE finish[]={0x83,0x3d,0xb4,0x40,0xf4,0,0,0x74,0x64,
+                         0x83,0x2d,0xb4,0x40,0xf4,0,1,0x75,0x5b};
+    const BYTE cleanup[]={0xbe,0x94,0x40,0xf4,0,0xe8,0x8d,3,0,0};
+    const uintptr_t close=(uintptr_t)close_target;
+    if (memcmp((void *)0xf3e8a0,finish,sizeof finish) ||
+        memcmp((void *)0xf3ecf9,cleanup,sizeof cleanup)) return 0;
+    if (!redirect(0xf3e95f,0xf3ecc0,(uintptr_t)change_target)) return 0;
+    if (redirect(0xf3e1e2,0xf3ee90,close)) {
+        if (redirect(0xf3e231,0xf3ee90,close)) return 1;
+        redirect(0xf3e1e2,close,0xf3ee90);
+    }
+    redirect(0xf3e95f,(uintptr_t)change_target,0xf3ecc0);
+    return 0;
 }
 
 /* The two front-end animation slots own file handles. The original
@@ -1821,7 +1877,7 @@ void mtw_native_terrain_install(IDirect3D9 *api,HMODULE system_d3d9) {
     install_output_events();
     install_queue();
     if (copies) install_canvas();
-    install_campaign_lock();
+    if (install_target_completion()) install_campaign_lock();
     install_mode_wait();
     redirect(0x432ce1,0x402160,(uintptr_t)prepare_scene);
     preserve_focus_textures((BYTE *)0x40caa0,(const BYTE *)0x6d7478);

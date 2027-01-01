@@ -1,6 +1,7 @@
 /* Exercise production code in a 32-bit process with private game globals.
  * No game process, game code or user files are required. */
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <assert.h>
 #include <math.h>
@@ -1084,6 +1085,57 @@ static void sprite(void) {
     assert(!sprite_bounds(&r,10,10,icon,96,96));
     puts("PASS clipped bounds, invalid cursor and blended sprite guard");
 }
+/* On drivers without scaled 565 conversion the fallback draws a texture.
+ * The game may have left wrap addressing active on either axis. */
+static void gpu_canvas_edges(IDirect3DDevice9 *dev) {
+    IDirect3DSurface9 *original=COLOUR,*src=NULL,*dst=NULL;
+    DWORD u,v,mode;
+    OK(D(GetSamplerState,0,D3DSAMP_ADDRESSU,&u));
+    OK(D(GetSamplerState,0,D3DSAMP_ADDRESSV,&v));
+    OK(D(SetSamplerState,0,D3DSAMP_ADDRESSU,D3DTADDRESS_WRAP));
+    OK(D(SetSamplerState,0,D3DSAMP_ADDRESSV,D3DTADDRESS_WRAP));
+    OK(D(CreateRenderTarget,96,96,D3DFMT_R5G6B5,D3DMULTISAMPLE_NONE,0,TRUE,&src,NULL));
+    OK(D(CreateRenderTarget,224,192,D3DFMT_X8R8G8B8,D3DMULTISAMPLE_NONE,0,TRUE,&dst,NULL));
+    OK(D(ColorFill,src,NULL,0xff00ff00));
+    RECT right={94,0,96,96},bottom={0,94,96,96};
+    OK(D(ColorFill,src,&right,0xffff0000));
+    OK(D(ColorFill,src,&bottom,0xff0000ff));
+    OK(D(ColorFill,dst,NULL,0xffffffff));
+    unsigned char prev[sizeof canvas];
+    memcpy(prev,&canvas,sizeof canvas);
+    COLOUR=src;
+    canvas.active=canvas.draw_fallback=1;
+    canvas.logical=(MenuSize){96,96};
+    canvas.last=(MenuSize){224,192};
+    canvas.image=(MenuBox){16,0,208,192};
+    OK(present_copy(dev,src,NULL,dst,NULL,D3DTEXF_NONE));
+    COLOUR=original;
+    memcpy(&canvas,prev,sizeof canvas);
+    OK(D(GetSamplerState,0,D3DSAMP_ADDRESSU,&mode)); assert(mode==D3DTADDRESS_WRAP);
+    OK(D(GetSamplerState,0,D3DSAMP_ADDRESSV,&mode)); assert(mode==D3DTADDRESS_WRAP);
+    OK(D(SetSamplerState,0,D3DSAMP_ADDRESSU,u));
+    OK(D(SetSamplerState,0,D3DSAMP_ADDRESSV,v));
+    D3DLOCKED_RECT lock;
+    OK(IDirect3DSurface9_LockRect(dst,&lock,NULL,D3DLOCK_READONLY));
+    static const DWORD cases[][3]={
+        {15,96,0},{16,96,0x00ff00},{112,0,0x00ff00},{207,96,0xff0000},
+        {112,191,0x0000ff},{208,96,0},{112,96,0x00ff00}
+    };
+    int mismatches=0;
+    for (size_t i=0;i<sizeof cases/sizeof cases[0];i++) {
+        unsigned x=cases[i][0],y=cases[i][1];
+        DWORD rgb=((DWORD *)((BYTE *)lock.pBits+y*lock.Pitch))[x]&0xffffff;
+        if (rgb!=cases[i][2]) {
+            fprintf(stderr,"edge %u,%u actual %06lx expected %06lx\n",x,y,rgb,cases[i][2]);
+            mismatches++;
+        }
+    }
+    OK(IDirect3DSurface9_UnlockRect(dst));
+    IDirect3DSurface9_Release(dst);
+    IDirect3DSurface9_Release(src);
+    if (mismatches) exit(3);
+    puts("PASS scaled 565 fallback edges, black bars and sampler restoration");
+}
 static void gpu_flip(IDirect3DDevice9 *dev,IDirect3DSurface9 *source) {
     IDirect3DSurface9 *before=NULL,*dest=NULL,*after=NULL;
     D3DVIEWPORT9 old,checkvp;
@@ -1353,6 +1405,7 @@ static void gpu_sprite(IDirect3DDevice9 *dev) {
     }
     OK(IDirect3DSurface9_UnlockRect(rt));
     gpu_flip(dev,rt);
+    gpu_canvas_edges(dev);
     BYTE card[0x58]={0};
     *(int *)(card+12)=90;
     fail_method="StretchRect";failed=0;
@@ -2682,7 +2735,83 @@ static void sprite_row_limits(void) {
     BITS=bits; PITCH=pitch;
 }
 
+static int __cdecl kit_scan_line(void *stream,const char *format,...) {
+    const char ***lines=stream;
+    assert(!strcmp(format,"%d %d %d %d %d %d\n"));
+    if (!**lines) return EOF;
+    va_list args;
+    va_start(args,format);
+    int result=vsscanf(*(*lines)++,format,args);
+    va_end(args);
+    return result;
+}
+static void kit_fallen_views(void) {
+    const char *views[]={"0 2 3 4 5 6","1 2 3 4 5 6","2 2 3 4 5 6","3 2 3 4 5 6",
+                         "SaxonHuscarles","1 2 3 4 5 6","1 2 3 4 5 6","1 2 3 4 5 6","1 2 3",NULL};
+    const char **row=views;
+    const char *format="%d %d %d %d %d %d\n";
+    assert(kit_skip_views(&row,kit_scan_line,format));
+    assert(row==views+4 && !strcmp(*row,"SaxonHuscarles"));
+    row++;
+    assert(!kit_skip_views(&row,kit_scan_line,format)); /* truncated fourth view */
+    assert(!kit_skip_views(&row,kit_scan_line,format)); /* EOF */
+}
+
+static void kit_arquebus_reload(void) {
+    assert(kit_arquebus("Arquebusier","HlPlArHm",1,MTW_KIT_ARQUEBUS));
+    assert(kit_arquebus("Arquebusier","HLPLARHM",3,MTW_KIT_TY_ARQUEBUS));
+    assert(!kit_arquebus("Arquebusier","HLPLARHM",3,MTW_KIT_ARQUEBUS));
+    assert(!kit_arquebus("Arquebusier","HLPLARHM",1,MTW_KIT_TY_ARQUEBUS));
+    assert(!kit_arquebus("Arquebusier","HLPLARHM",0,~0u));
+    assert(!kit_arquebus("HandGun","HLPLARHM",1,~0u));
+    assert(!kit_arquebus("Arquebusier","Custom2",3,~0u));
+    for (int mode=0;mode<2;mode++) {
+        static const BYTE first[]={16,38,1,43,19,80};
+        KitCell page[4*40],before[4*40];
+        void *tracks[40]={0};
+        float gun[96][9];
+        for (int f=0;f<96;f++)
+            for (int k=0;k<9;k++) gun[f][k]=(float)(f*10+k);
+        memset(page,0xff,sizeof page);
+        for (int i=0;i<4;i++) {
+            page[15*4+i]=kit_cell(first,mode);
+            page[15*4+i].x+=i;
+        }
+        memcpy(before,page,sizeof page);
+        tracks[10]=page+40;
+        kit_kneeling_reload(page,tracks);
+        assert(!memcmp(page,before,sizeof page));
+        tracks[12]=page+48;
+        tracks[15]=gun;
+        kit_kneeling_reload(page,tracks);
+        assert(!memcmp(page,before,sizeof page) && tracks[12]==page+48 && tracks[15]==gun);
+        tracks[12]=NULL;
+        page[51]=page[60];
+        kit_kneeling_reload(page,tracks);
+        assert(!tracks[12] && tracks[15]==gun);
+        page[51]=before[51];
+        page[62]=before[51];
+        kit_kneeling_reload(page,tracks);
+        assert(!tracks[12] && tracks[15]==gun);
+        assert(gun[24][8]==248 && gun[72][8]==728);
+        page[62]=before[62];
+        kit_kneeling_reload(page,tracks);
+        kit_kneeling_reload(page,tracks);
+        for (int f=0;f<96;f++) {
+            for (int k=0;k<9;k++) {
+                int row=(k==8 && (f%48)/12==2) ? f-12 : f;
+                assert(gun[f][k]==(float)(row*10+k));
+            }
+        }
+        assert(!memcmp(page+48,before+60,4*sizeof *page));
+        assert(!memcmp(page+60,before+48,4*sizeof *page));
+        assert(tracks[10]==page+40 && tracks[12]==gun && !tracks[15]);
+    }
+}
+
 static void kit_pages(void) {
+    kit_arquebus_reload();
+    kit_fallen_views();
     for (int mode=0;mode<2;mode++) {
         static const BYTE third[]={24,41,105,1,54,46},fourth[]={21,42,193,156,243,206};
         static const BYTE spear[][6]={{14,44,219,1,169,31},{13,43,25,89,55,140},
@@ -2720,12 +2849,44 @@ static void kit_pages(void) {
     assert(kit_eq(kit_donor("PictishCrossbows","MSHELM",0,1,~0u),"Crossbows"));
     assert(!kit_donor("MountedSergeants","LARMWCAV",0,1,~0u));
     assert(kit_sources()==0);
+    unsigned xl=MTW_KIT_PAVISE|MTW_KIT_XL_PAVISE|MTW_KIT_KNEEL;
+    unsigned ty=MTW_KIT_PAVISE|MTW_KIT_TY_PAVISE|MTW_KIT_KNEEL;
+    assert(kit_pavise_body("MSHELM",MTW_KIT_PAVISE));
+    assert(kit_pavise_body("CUSTOM5",xl));
+    assert(kit_pavise_body("Custom5",ty));
+    assert(!kit_pavise_body("Custom5",MTW_KIT_PAVISE));
+    assert(!kit_pavise_body("Custom5",MTW_KIT_TY_PAVISE));
+    assert(!kit_pavise_body("Custom1",xl));
+    assert(kit_alias_body("PaviseArbalester","CUSTOM5",4,1,xl));
+    assert(!kit_alias_body("PaviseArbalester","CUSTOM5",4,1,ty));
+    assert(!kit_alias_body("PaviseCrossbows","CUSTOM5",6,1,xl));
+    assert(kit_alias_body("PaviseCrossbows","MSHELM",4,1,xl));
+    assert(kit_alias_body("HandGun","HLPLARSH",0,0,MTW_KIT_GUN));
+    assert(kit_alias_body("HandGun","Custom2",0,0,MTW_KIT_GUN|MTW_KIT_XL_GUN));
+    assert(!kit_alias_body("HandGun","Custom2",0,0,MTW_KIT_GUN));
+    assert(kit_alias_body("HandGun","CUSTOM2",3,0,MTW_KIT_TY_GUN));
+    assert(!kit_alias_body("HandGun","Custom2",3,0,~MTW_KIT_TY_GUN));
+    assert(!kit_alias_body("HandGun","HLPLARSH",3,0,~0u));
+    assert(!kit_alias_body("MamlukHandgun","CUSTOM2",3,0,~0u));
+    assert(!kit_alias_body("HandGun","CUSTOM2",3,1,~0u));
+    assert(!kit_alias_body("HandGun","CUSTOM2",0,0,MTW_KIT_TY_GUN));
+    assert(!kit_alias_body("HandGun","CUSTOM2",2,0,~0u));
+    assert(kit_alias_body("TurcomanHorse","TURKSCAV",0,1,MTW_KIT_RELOAD));
+    assert(kit_alias_body("SipahiofthePorte","TURKSCAV",2,1,MTW_KIT_RELOAD));
+    assert(kit_alias_body("PictishCavalry","PESTUCAV",3,1,MTW_KIT_CHARGE));
+    assert(kit_alias_body("Turcopole","PESTUCAV",0,1,MTW_KIT_CHARGE));
+    assert(!kit_alias_body("Turcopole","Custom5",0,1,~0u));
     const char *path="Textures\\Men\\Items\\Shield4\\PICTISHCAVALRY\\Charge.txt";
     assert(kit_eq(kit_equivalent(path,~0u),"Run.Txt"));
     assert(!kit_equivalent(path,MTW_KIT_RELOAD));
     assert(!kit_equivalent("Textures\\Men\\Items\\Shield1\\PictishCavalry\\Charge.txt",~0u));
     assert(kit_eq(kit_equivalent("Textures\\Men\\Items\\Shield1\\TurcomanHorse\\Reload.Txt",~0u),"Stand.Txt"));
     assert(kit_eq(kit_equivalent("Textures\\Men\\Items\\Weapon1\\HandGun\\Charge.Txt",~0u),"Run.Txt"));
+    const char *ty_charge="Textures\\Men\\Items\\Weapon4\\HandGun\\Charge.Txt";
+    assert(kit_eq(kit_equivalent(ty_charge,MTW_KIT_TY_GUN),"Run.Txt"));
+    assert(!kit_equivalent(ty_charge,~MTW_KIT_TY_GUN));
+    assert(!kit_equivalent("Textures\\Men\\Items\\Weapon3\\HandGun\\Charge.Txt",~0u));
+    assert(!kit_equivalent("Textures\\Men\\Items\\Weapon4\\HandGun\\Fight.Txt",~0u));
     assert(kit_eq(kit_equivalent("Textures\\Men\\Items\\Shield5\\PaviseCrossbows\\KnShoot.Txt",~0u),"SShoot.Txt"));
     puts("PASS equipment aliases, exact gates, both UV formats, death and crew poses");
 }

@@ -24,7 +24,7 @@ Var InstallError
 Var CommandOptions
 Var ChildStatus
 !ifdef NATIVE_PAYLOAD
-Var ProbeXP
+Var ProbeLegacyDesktop
 !endif
 Var DiagnosticWriteFailed
 Var DiagnosticNativeError
@@ -375,8 +375,8 @@ Function ${PREFIX}RunHelper
     StrCpy $0 '"$NativeDirectory\medieval_fix_patcher.exe" --request "$NativeDirectory\request.ini" --output Human'
     !ifdef NATIVE_PAYLOAD
     !if "${PREFIX}" == ""
-    ${If} $ProbeXP == 1
-        StrCpy $0 '"$NativeDirectory\medieval_fix_patcher.exe" --probe-xp-terrain'
+    ${If} $ProbeLegacyDesktop == 1
+        StrCpy $0 '"$NativeDirectory\medieval_fix_patcher.exe" --probe-legacy-terrain'
     ${EndIf}
     !endif
     !endif

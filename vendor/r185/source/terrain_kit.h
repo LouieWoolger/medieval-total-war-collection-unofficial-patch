@@ -15,6 +15,7 @@ typedef char kit_cell_size[(sizeof(KitCell)==32)?1:-1];
 extern int mtw_kit_match(const wchar_t *path,const char *sha);
 static unsigned kit_valid;
 static DWORD kit_javelin_thread;
+static DWORD kit_alias_thread;
 
 static int kit_lower(int c) {
     return (c>='A' && c<='Z') ? c+'a'-'A' : c;
@@ -42,7 +43,9 @@ static int kit_missing(const char *name,int slot,int shield,const char *suffix) 
 static unsigned kit_sources(void) {
     unsigned mask=MTW_KIT_PAVISE|MTW_KIT_JINETES|MTW_KIT_CREW|
                   MTW_KIT_CROSSBOW|MTW_KIT_JAVELIN|MTW_KIT_JAVELIN_SHIELD|
-                  MTW_KIT_CHARGE|MTW_KIT_RELOAD|MTW_KIT_KNEEL|MTW_KIT_GUN;
+                  MTW_KIT_CHARGE|MTW_KIT_RELOAD|MTW_KIT_KNEEL|MTW_KIT_GUN|
+                  MTW_KIT_XL_PAVISE|MTW_KIT_TY_PAVISE|MTW_KIT_XL_GUN|MTW_KIT_TY_GUN|
+                  MTW_KIT_ARQUEBUS|MTW_KIT_TY_ARQUEBUS;
     for (size_t i=0;i<sizeof mtw_kit_files/sizeof *mtw_kit_files;i++) {
         const MtwKitFile *p=&mtw_kit_files[i];
         if ((mask&p->mask) && !mtw_kit_match(p->path,p->sha256)) mask&=~p->mask;
@@ -68,9 +71,15 @@ static int kit_is(const KitCell *c,const BYTE expected[6],int pixels) {
     KitCell ref=kit_cell(expected,pixels);
     return !memcmp(c,&ref,sizeof ref);
 }
+/* The XL and Tyberius models share the original four-view pages.
+ * Their atlases and shield slots differ, so bind each model as a set. */
+static int kit_pavise_body(const char *body,unsigned valid) {
+    return (valid&MTW_KIT_PAVISE) && (kit_eq(body,"MSHelm") ||
+           (kit_eq(body,"Custom5") && (valid&(MTW_KIT_XL_PAVISE|MTW_KIT_TY_PAVISE))));
+}
 static void kit_pavise(KitCell *death,int pixels) {
     /* The fourth numeric read at the end of die consumes no input
-     * and leaves the third view in place. Both MSHELM base crossbow
+     * and leaves the third view in place. Both corresponding base crossbow
      * pages give the same fourth view. Keep custom pages intact. */
     static const BYTE third[]={24,41,105,1,54,46},fourth[]={21,42,193,156,243,206};
     if (kit_is(death+2,third,pixels) && !memcmp(death+2,death+3,sizeof *death))
@@ -156,6 +165,7 @@ static const char *kit_equivalent(const char *path,unsigned valid) {
         {MTW_KIT_RELOAD,"Shield3\\SipahiofthePorte\\Reload.Txt","Stand.Txt"},
         {MTW_KIT_RELOAD,"Shield1\\TurcomanHorse\\Reload.Txt","Stand.Txt"},
         {MTW_KIT_GUN,"Weapon1\\HandGun\\Charge.Txt","Run.Txt"},
+        {MTW_KIT_TY_GUN,"Weapon4\\HandGun\\Charge.Txt","Run.Txt"},
         {MTW_KIT_KNEEL,"Shield5\\PaviseArbalester\\KnShoot.Txt","SShoot.Txt"},
         {MTW_KIT_KNEEL,"Shield5\\PaviseCrossbows\\KnShoot.Txt","SShoot.Txt"}
     };
@@ -167,10 +177,32 @@ static const char *kit_equivalent(const char *path,unsigned valid) {
             return aliases[i].leaf;
     return NULL;
 }
+/* The same item path can be requested by a different model. Permit
+ * aliases only during the matching loader call. Tyberius supplies its
+ * own handgun and pavise shield slots. Never borrow XL tracks there. */
+static int kit_alias_body(const char *name,const char *body,int slot,int shield,unsigned valid) {
+    if (!shield) {
+        if (!kit_eq(name,"HandGun")) return 0;
+        /* All four charge cells equal run. Tyberius carries its gun in
+         * weapon 4 and its melee weapon in 3. Only reuse its own run. */
+        if (slot==3) return (valid&MTW_KIT_TY_GUN) && kit_eq(body,"Custom2");
+        return slot==0 && (valid&MTW_KIT_GUN) &&
+               (kit_eq(body,"HLPLARSH") || (kit_eq(body,"Custom2") && (valid&MTW_KIT_XL_GUN)));
+    }
+    if (slot==4 && (valid&MTW_KIT_KNEEL))
+        return (kit_eq(name,"PaviseCrossbows") || kit_eq(name,"PaviseArbalester")) &&
+               kit_pavise_body(body,valid&~MTW_KIT_TY_PAVISE);
+    if ((valid&MTW_KIT_CHARGE) && kit_eq(body,"PesTuCav"))
+        return (slot==3 && kit_eq(name,"PictishCavalry")) || (slot==0 && kit_eq(name,"Turcopole"));
+    if ((valid&MTW_KIT_RELOAD) && kit_eq(body,"TurksCav"))
+        return (slot==2 && kit_eq(name,"SipahiofthePorte")) || (slot==0 && kit_eq(name,"TurcomanHorse"));
+    return 0;
+}
 static BYTE __cdecl kit_exists(char *path,int mode) {
     typedef BYTE (__cdecl *Exists)(char *,int);
     Exists exists=(Exists)0x408fc0;
     if (exists(path,mode)) return 1;
+    if (!kit_alias_thread || kit_alias_thread!=GetCurrentThreadId()) return 0;
     const char *leaf=kit_equivalent(path,kit_valid);
     if (!leaf) return 0;
     char *tail=path+strlen(path);
@@ -180,6 +212,41 @@ static BYTE __cdecl kit_exists(char *path,int mode) {
     return exists(path,mode);
 }
 
+/* The game maps kneeling reload (15) to sprite index 12. Both the
+ * four-view page and the firearm track were loaded at 15. Without
+ * an entry at 12 the front rank stands idle throughout the reload.
+ * Move the pair once, only into an empty destination. The engine
+ * still owns exactly one pointer to each allocated item track. */
+static int kit_arquebus(const char *name,const char *body,int slot,unsigned valid) {
+    return ((slot==1 && (valid&MTW_KIT_ARQUEBUS)) ||
+            (slot==3 && (valid&MTW_KIT_TY_ARQUEBUS))) &&
+           kit_eq(name,"Arquebusier") && kit_eq(body,"HLPLARHM");
+}
+static void kit_kneeling_reload(KitCell *page,void **items) {
+    enum {draw=12,source=15};
+    if (items[draw] || !items[source]) return;
+    for (int i=0;i<4;i++) {
+        if (page[draw*4+i].rect.pixels[3]!=-1 ||
+            page[source*4+i].rect.pixels[3]==-1) return;
+    }
+    memcpy(page+draw*4,page+source*4,4*sizeof *page);
+    memset(page+source*4,0xff,4*sizeof *page);
+    /* KnReload places the third view over the back of the neck.
+     * Match KnShoot's depth in that view. Each bank has four views
+     * of 12 frames, with 8 coordinates and one depth per frame.
+     * Reuse the loader's depth for the adjacent rear view so the
+     * engine's chosen bias is retained in both banks. */
+    BYTE *gun=(BYTE *)items[source];
+    for (int bank=0;bank<2;bank++) {
+        for (int i=0;i<12;i++) {
+            int rear=bank*48+12+i;
+            memcpy(gun+((rear+12)*9+8)*sizeof(float),
+                   gun+(rear*9+8)*sizeof(float),sizeof(float));
+        }
+    }
+    items[draw]=items[source];
+    items[source]=NULL;
+}
 static BYTE kit_load(int slot,const char *prefix,void *tracks,BYTE *troop,int shield) {
     KitRead load=shield ? (KitRead)0x40ded0 : (KitRead)0x40e280;
     DWORD kind=(*(DWORD *)(troop+0x74)),model=(*(DWORD *)(troop+0x288));
@@ -203,7 +270,7 @@ static BYTE kit_load(int slot,const char *prefix,void *tracks,BYTE *troop,int sh
     }
     if (!shield && page) {
         int pixels=GAME(int,0x8d671c)!=0;
-        if (slot==3 && (kit_valid&MTW_KIT_PAVISE) && kit_eq(body,"MSHelm") &&
+        if (slot==3 && kit_pavise_body(body,kit_valid) &&
             (kit_eq(name,"PaviseArbalester") || kit_eq(name,"PaviseCrossbows")))
             kit_pavise(page+4*4,pixels);
         if ((kit_valid&MTW_KIT_CREW) && kit_eq(body,"Peasant") && kit_stock_crew(name)) {
@@ -219,7 +286,17 @@ static BYTE kit_load(int slot,const char *prefix,void *tracks,BYTE *troop,int sh
             if (slot==3 && (*(DWORD *)(troop+0x290))==8) kit_crew(page+3*4,pixels);
         }
     }
-    return load(slot,prefix,tracks,troop);
+    if (!shield && page && tracks && kit_arquebus(name,body,slot,kit_valid)) {
+        BYTE result=load(slot,prefix,tracks,troop);
+        if (result) kit_kneeling_reload(page,(void **)tracks+(kind*8+slot)*40);
+        return result;
+    }
+    if (!kit_alias_body(name,body,slot,shield,kit_valid))
+        return load(slot,prefix,tracks,troop);
+    kit_alias_thread=GetCurrentThreadId();
+    BYTE result=load(slot,prefix,tracks,troop);
+    kit_alias_thread=0;
+    return result;
 }
 static BYTE __cdecl kit_weapon(int slot,const char *prefix,void *tracks,BYTE *troop) {
     return kit_load(slot,prefix,tracks,troop,0);
@@ -227,7 +304,45 @@ static BYTE __cdecl kit_weapon(int slot,const char *prefix,void *tracks,BYTE *tr
 static BYTE __cdecl kit_shield(int slot,const char *prefix,void *tracks,BYTE *troop) {
     return kit_load(slot,prefix,tracks,troop,1);
 }
+/* DeadPage lists units from more than one campaign. In Medieval
+ * the lookup misses JomsVikings, closes the file and loses all later
+ * entries. Consume just that unit's four views with the game's own
+ * scanner and stream. Leave every matching row to the game. */
+typedef int (__cdecl *KitScan)(void *,const char *,...);
+static int kit_skip_views(void *stream,KitScan scan,const char *format) {
+    int x,y,u,v,r,b;
+    for (int i=0;i<4;i++)
+        if (scan(stream,format,&x,&y,&u,&v,&r,&b)!=6) return 0;
+    return 1;
+}
+__attribute__((used,noinline,force_align_arg_pointer))
+static uintptr_t __cdecl kit_next_unit(void *stream) {
+    return kit_skip_views(stream,(KitScan)0x76e075,(const char *)0x79d700)
+           ? 0x724db9 : 0x724dd9; /* read next name or close on malformed input */
+}
+/* The failed lookup leaves ESI null and the stream at ESP+0x18.
+ * Both continuations overwrite the volatile registers. */
+__attribute__((naked)) static void kit_unknown_unit(void) {
+    __asm__ volatile (
+        "pushl 0x18(%esp)\n\t"
+        "call _kit_next_unit\n\t"
+        "addl $4,%esp\n\t"
+        "jmp *%eax");
+}
+static void kit_dead_page(void) {
+    static const wchar_t path[]=L"Textures\\Men\\DEADPAGE COORDS.TXT";
+    /* Only the verified stock and Tyberius tables need this.
+     * No replacement art and no change to a custom table. */
+    if (!mtw_kit_match(path,"9DC78B7894AD60FDC6A0A4B9F9AA5F75622D9F9E5E3D21B600C1E6EC57CFE2A2") &&
+        !mtw_kit_match(path,"5E819921F9D30ECBEB805712748C9D8DAEE3854DA5A83D872648A201E29CD098")) return;
+    const BYTE before[]={0x0f,0x84,0xf4,1,0,0}; /* je 0x724dd9 */
+    BYTE after[]={0x0f,0x84,0,0,0,0};
+    DWORD rel=(uintptr_t)kit_unknown_unit-(0x724bdf+sizeof after);
+    memcpy(after+2,&rel,sizeof rel);
+    change(0x724bdf,before,after,sizeof before);
+}
 static void install_kit(void) {
+    kit_dead_page();
     kit_valid=kit_sources();
     if (!kit_valid) return;
     if ((kit_valid&MTW_KIT_JAVELIN) && !redirect(0x40e2d8,0x408d80,(uintptr_t)kit_number))

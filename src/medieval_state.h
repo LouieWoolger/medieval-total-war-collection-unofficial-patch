@@ -54,6 +54,7 @@
 #include "../include/native_c99.h"
 #include "../include/native_c100.h"
 #include "../include/native_c101.h"
+#include "../include/native_v300.h"
 #include "../include/native_c49.h"
 #include "../include/native_c48.h"
 #include "../include/native_c47.h"
@@ -776,6 +777,8 @@ static inline int medieval_receipt_validate(JsonDocument *owner, const JsonValue
         native_terrain = terrain && icon_field && r.files[4].installed.exists &&
             ((!strcmp(r.files[4].installed.sha256, native_proxies[index].hash) &&
               r.files[4].installed.length == native_proxies[index].length) ||
+             (!strcmp(r.files[4].installed.sha256, native_v300[index].hash) &&
+              r.files[4].installed.length == native_v300[index].length) ||
              (!strcmp(r.files[4].installed.sha256, previous_native_c53[index].hash) &&
               r.files[4].installed.length == previous_native_c53[index].length) ||
              (!strcmp(r.files[4].installed.sha256, previous_native_c54[index].hash) &&

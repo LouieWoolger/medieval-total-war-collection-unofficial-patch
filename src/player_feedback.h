@@ -16,7 +16,7 @@ static const char *mtw_player_action(const PatchError *problem, const MedievalOu
     if (mtw_is(code, "campaign_data_missing"))
         return "Game files are missing. Back up your saves and restore the complete game or XL installation.";
     if (mtw_is(code, "xl_repair"))
-        return "XL was installed after the patch. Run patch setup once to keep XL, then uninstall the patch.";
+        return "XL or Tyberius was added after the patch. Finish installing the mod, run the patch installer once, then uninstall the patch.";
     if (mtw_is(code, "remover_path_too_long"))
         return "The game folder path is too long for Windows to start the uninstaller. Use a shorter folder path.";
     if (mtw_is(code, "installation_moved"))

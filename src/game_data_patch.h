@@ -25,8 +25,7 @@
 
 static inline int mtw_game_data_supported_record(const PatchFileRecord *r, int kind) {
     if (!r || !r->exists || (unsigned int)kind >= 3u) return 0;
-    if (mtw_text_record(mtw_xl_character[kind], r) ||
-        mtw_text_record(mtw_xl_character[kind] + 1, r)) return 1;
+    if (mtw_xl_output(kind, r->sha256, r->length)) return 1;
     if (kind == MTW_GAME_DATA_HEROES)
         return (r->length == MTW_HEROES_STOCK_SIZE && !strcmp(r->sha256, MTW_HEROES_STOCK_SHA256)) ||
                (r->length == MTW_HEROES_FIXED_SIZE && !strcmp(r->sha256, MTW_HEROES_FIXED_SHA256));
@@ -89,9 +88,8 @@ static inline int mtw_game_data_transform(PatchContext *context, const unsigned 
         patch_error_set(error, "invalid_argument", "Could not hash supported game data input.", ERROR_INVALID_DATA);
         return 0;
     }
-    if (mtw_text_id(mtw_xl_character[kind], input_hash, source_length) ||
-        mtw_text_id(mtw_xl_character[kind] + 1, input_hash, source_length)) {
-        const MtwTextId *fixed = mtw_xl_character[kind] + 1;
+    const MtwTextId *fixed = mtw_xl_output(kind, input_hash, source_length);
+    if (fixed) {
         final_size = fixed->length;
         expected = fixed->sha256;
         if (strcmp(expected, input_hash)) {

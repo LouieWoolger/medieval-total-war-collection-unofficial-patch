@@ -146,8 +146,8 @@ int wmain(int argc, wchar_t **argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
 #ifdef MTW_NATIVE_PACKAGE
     /* Read-only probe for legacy setup hosts. No target or option changes. */
-    if (argc == 2 && !wcscmp(argv[1], L"--probe-xp-terrain"))
-        return mtw_native_xp() ? 0 : 2;
+    if (argc == 2 && !wcscmp(argv[1], L"--probe-legacy-terrain"))
+        return mtw_native_legacy_desktop() ? 0 : 2;
 #endif
     if (medieval_options_parse(&arguments, argc, argv, &options, &error)) medieval_run(&options, &outcome, &error);
     else medieval_failure_result(&outcome, &options, &error, "", &formatting);

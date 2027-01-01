@@ -529,9 +529,9 @@ Function RequireComponentPlatform
         StrCpy $InstallError ""
         StrCpy $EngineOutput ""
         StrCpy $EngineExitCode ""
-        StrCpy $ProbeXP 1
+        StrCpy $ProbeLegacyDesktop 1
         Call RunHelper
-        StrCpy $ProbeXP 0
+        StrCpy $ProbeLegacyDesktop 0
         Pop $EnginePayloadDirectory
         ${If} $InstallError == ""
         ${AndIf} $ChildStatus != "0"
@@ -559,7 +559,7 @@ Function RequireComponentPlatform
     ${If} $ComponentPlatformSupported != "1"
         StrCpy $SelectedComponent "0"
         !ifdef NATIVE_PAYLOAD
-        StrCpy $InstallError "error=unsupported_component_os component=terrain-movement-fix minimum=Windows7 exception=WindowsXP_SP3_x86_desktop no_selection=1"
+        StrCpy $InstallError "error=unsupported_component_os component=terrain-movement-fix minimum=Windows7 exception=WindowsXP_SP3_x86_desktop,WindowsVista_SP2_x86_x64_desktop no_selection=1"
         StrCpy $LogLine "$InstallError"
         Call WriteDiagnostic
         MessageBox MB_ICONSTOP|MB_OK "This patch needs Windows XP SP3 or later." /SD IDOK

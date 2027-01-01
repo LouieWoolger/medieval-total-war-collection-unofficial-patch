@@ -350,7 +350,7 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
                           medieval_receipt_file_count(previous) > 8u;
     int prior_name_selected = prior_name_data &&
                               (previous->name_fix_enabled || m->options.name_fix);
-    int adopt_xl = 0;
+    int adopt_xl = 0, adopt_names = 0;
     int prior_title_data = repair && medieval_receipt_file_count(previous) > 9u;
     int prior_title_selected = prior_title_data &&
                                (previous->marriage_title_fix_enabled || m->options.marriage_title_fix);
@@ -444,7 +444,7 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
         for (i = 6; i < MEDIEVAL_FILE_COUNT; ++i) {
             PatchFileRecord live_text;
             MTW_TRY(mtw_relative_record(m, medieval_payload_names[i], &live_text, e));
-            if (!mtw_text_record(i == 6 ? mtw_xl_campaign : mtw_xl_character[i - 7], &live_text)) {
+            if (!mtw_xl_original(i, &live_text)) {
                 adopt_xl = 0;
                 break;
             }
@@ -716,6 +716,27 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
         MTW_TRY(live && mtw_record(m, live, &current, e));
         if (!current.exists)
             return mtw_fail(m, e, "unsupported_data", "Required %s is missing. Restore the original game file before installing; no character data was changed.", medieval_payload_names[i]);
+        /* An add-on can replace just NAMES.TXT after an XL installation.
+           Rebase only that snapshot. Other files may still contain options
+           applied by the previous setup and must retain their originals. */
+        if (i == 8u && (mtw_text_record(mtw_tyberius_names, &current) ||
+                        mtw_text_record(mtw_tyberius_names + 1, &current))) {
+            for (size_t j = 6; j <= 9; ++j) {
+                PatchFileRecord companion;
+                if (j == 8) continue;
+                MTW_TRY(mtw_relative_record(m, medieval_payload_names[j], &companion, e));
+                if (mtw_xl_original(j, &companion)) continue;
+                if (!prior_title_data || !mtw_xl_original(j, &previous->files[j].original) ||
+                    !patch_record_equal(&companion, &previous->files[j].installed))
+                    return mtw_fail(m, e, "unsupported_data", "Tyberius 2.2 needs XL 3.0, but some of XL's text files are missing or changed. Reinstall XL, then Tyberius, and run setup again.");
+            }
+        }
+        if (i == 8u && prior_data && mtw_xl_original(i, &current) &&
+            mtw_xl_original(i, &previous->files[i].original) &&
+            !patch_record_equal(&current, &previous->files[i].original)) {
+            adopt_names = 1;
+            prior_data = 0;
+        }
         baseline = prior_data ? previous->files[i].original : current;
         if (selected &&
             (!mtw_game_data_supported_record(&baseline, kind) || current.length > max_size))
@@ -761,9 +782,9 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
             }
         }
         m->payload_records[i] = baseline;
-        if (selected && (mtw_text_record(mtw_xl_character[kind], &baseline) ||
-                         mtw_text_record(mtw_xl_character[kind] + 1, &baseline))) {
-            mtw_select_text(&m->payload_records[i], mtw_xl_character[kind] + 1);
+        const MtwTextId *output = mtw_xl_output(kind, baseline.sha256, baseline.length);
+        if (selected && output) {
+            mtw_select_text(&m->payload_records[i], output);
         } else if (selected) {
             m->payload_records[i].length = i == 7u ? MTW_HEROES_FIXED_SIZE :
                                            i == 8u ? MTW_NAMES_FIXED_SIZE : MTW_REGION_TITLES_SIZE;
@@ -921,7 +942,7 @@ static inline int mtw_install(MedievalEngine *m, const MedievalReceipt *previous
             /* Data files become unmanaged when this component is off. On an
                upgrade from a selected receipt, restore the prior original in
                a separate action before emitting the deselected receipt. */
-            if (i == 9u ? prior_title_selected : prior_name_selected) {
+            if (i == 9u ? prior_title_selected : prior_name_selected && !(i == 8u && adopt_names)) {
                 wchar_t *source = mtw_path(m, m->state, previous->files[i].snapshot_relative, e);
                 MTW_INSTALL(source && mtw_transaction_add_file(m, &t, medieval_payload_names[i], source, e));
                 raw = json_get(json_get(t.json, "actions")->last, "after");
@@ -1157,9 +1178,9 @@ static inline int mtw_remove(MedievalEngine *m, const MedievalReceipt *receipt, 
             !patch_record_equal(&current, &f->original))
             return mtw_fail(m, e, "reshade_remove", "Move the new ReShade DLL aside before removing the patch.");
         if (i >= 6u && i < MEDIEVAL_FILE_COUNT &&
-            mtw_text_record(i == 6 ? mtw_xl_campaign : mtw_xl_character[i - 7], &current) &&
+            (mtw_xl_original(i, &current) || (i == 8u && mtw_text_record(&mtw_tyberius_partial, &current))) &&
             !patch_record_equal(&current, &f->original) && !patch_record_equal(&current, &f->installed))
-            return mtw_fail(m, e, "xl_repair", "XL 3.0 was installed after the patch. Run patch setup once to keep XL, then uninstall the patch.");
+            return mtw_fail(m, e, "xl_repair", "XL or Tyberius was added after the patch. Finish installing the mod, run the patch installer once, then uninstall the patch.");
         if (i == 5u && current.exists &&
             strcmp(current.sha256, f->installed.sha256) &&
             strcmp(current.sha256, f->original.sha256)) {
@@ -1324,17 +1345,22 @@ static inline int mtw_game_closed(MedievalEngine *m, PatchError *e) {
     return 1;
 }
 #ifdef MTW_NATIVE_PACKAGE
-/* Only the native proxy supports the desktop XP path. Keep the decision
-   here so the wizard, silent setup and direct engine use the same test. */
-static inline int mtw_xp_desktop(const OSVERSIONINFOEXW *os, WORD arch) {
-    return os->dwPlatformId == VER_PLATFORM_WIN32_NT &&
-        os->dwMajorVersion == 5 && os->dwMinorVersion == 1 && os->dwBuildNumber == 2600 &&
-        arch == PROCESSOR_ARCHITECTURE_INTEL && os->wServicePackMajor == 3 &&
-        os->wProductType == VER_NT_WORKSTATION &&
-        !(os->wSuiteMask & (VER_SUITE_EMBEDDEDNT | VER_SUITE_EMBEDDED_RESTRICTED));
+/* Shared by the setup probe and direct engine. This exception is private
+   to the native package. The legacy wrapper imports Windows 7 APIs. */
+static inline int mtw_legacy_desktop(const OSVERSIONINFOEXW *os, WORD arch) {
+    if (os->dwPlatformId != VER_PLATFORM_WIN32_NT ||
+        os->wProductType != VER_NT_WORKSTATION ||
+        (os->wSuiteMask & (VER_SUITE_EMBEDDEDNT | VER_SUITE_EMBEDDED_RESTRICTED)))
+        return 0;
+    if (os->dwMajorVersion == 5)
+        return os->dwMinorVersion == 1 && os->dwBuildNumber == 2600 &&
+            os->wServicePackMajor == 3 && arch == PROCESSOR_ARCHITECTURE_INTEL;
+    return os->dwMajorVersion == 6 && os->dwMinorVersion == 0 &&
+        os->dwBuildNumber == 6002 && os->wServicePackMajor == 2 &&
+        (arch == PROCESSOR_ARCHITECTURE_INTEL || arch == PROCESSOR_ARCHITECTURE_AMD64);
 }
 
-static inline int mtw_native_xp(void) {
+static inline int mtw_native_legacy_desktop(void) {
     typedef LONG (WINAPI *RtlVersion)(OSVERSIONINFOEXW *);
     OSVERSIONINFOEXW details = {0};
     SYSTEM_INFO cpu;
@@ -1351,7 +1377,7 @@ static inline int mtw_native_xp(void) {
     if (!proc) return 0;
     memcpy(&info, &proc, sizeof info);
     info(&cpu);
-    return mtw_xp_desktop(&details, cpu.wProcessorArchitecture);
+    return mtw_legacy_desktop(&details, cpu.wProcessorArchitecture);
 }
 #endif
 
@@ -1401,8 +1427,8 @@ static inline int mtw_initialize(MedievalEngine *m, PatchError *e) {
         if (!GetVersionExW(&os)) { patch_error_set(e, "platform_unsupported", "Could not verify the Terrain Movement Fix platform requirements.", GetLastError()); return 0; }
         int supported = os.dwMajorVersion > 6 || (os.dwMajorVersion == 6 && os.dwMinorVersion >= 1);
 #ifdef MTW_NATIVE_PACKAGE
-        if (!supported) supported = mtw_native_xp();
-        const char *requirement = "Native Terrain Movement Fix requires either Windows 7 or later, or 32-bit Windows XP SP3 desktop. No runtime or registration changes were made.";
+        if (!supported) supported = mtw_native_legacy_desktop();
+        const char *requirement = "Native Terrain Movement Fix requires Windows 7 or later, Vista SP2 (x86 or x64), or 32-bit XP SP3 on desktop Windows. No runtime or registration changes were made.";
 #else
         const char *requirement = "The Terrain Movement Fix requires Windows 7 or later. No runtime or registration changes were made.";
 #endif

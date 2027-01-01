@@ -415,6 +415,21 @@ def test_finish_badges_have_hover_images_and_current_links() -> None:
     assert 'ExecShell "open" "${PRODUCT_KOFI_URL}"' in text
 
 
+def test_setup_and_removal_messages_for_windows_and_mods() -> None:
+    helper = (ROOT / "src/player_feedback.h").read_text(encoding="utf-8")
+    lifecycle = (ROOT / "src/lifecycle.h").read_text(encoding="utf-8")
+    windows = "This patch needs Windows XP SP3 or later."
+    remove = ("XL or Tyberius was added after the patch. Finish installing the mod, "
+              "run the patch installer once, then uninstall the patch.")
+    missing = ("Tyberius 2.2 needs XL 3.0, but some of XL's text files are missing or changed. "
+               "Reinstall XL, then Tyberius, and run setup again.")
+    assert f'MessageBox MB_ICONSTOP|MB_OK "{windows}" /SD IDOK' in script_text()
+    assert f'return "{windows}";' in helper
+    assert f'return "{remove}";' in helper
+    assert f'"xl_repair", "{remove}"' in lifecycle
+    assert f'"unsupported_data", "{missing}"' in lifecycle
+
+
 def test_collection_patch_wizard_uses_current_wording() -> None:
     text = script_text()
 
@@ -455,7 +470,7 @@ def test_collection_patch_wizard_uses_current_wording() -> None:
     assert "An unofficial patch for **Medieval: Total War Collection** on Steam and GOG." in readme
     assert "choose the folder that contains `Medieval_TW.exe`" in readme
     assert "dgVoodoo" not in readme
-    assert "Windows XP SP3 or later" in readme
+    assert "- Windows XP SP3 or later" in readme.splitlines()
     assert "build.ps1 -NativeTerrain" in readme
     assert "Run `Uninstall Vundult's MTW Patch.exe` in your game folder." in readme
     assert "Vundult's MTW Patch.exe" in readme

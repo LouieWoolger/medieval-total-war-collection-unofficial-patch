@@ -470,3 +470,183 @@ def test_c101_upgrade_table():
     assert hashlib.sha256(records.encode("ascii")).hexdigest() == (
         "068e84e98f5eb983ca637b168cde8a3e9aa77a9c69bf7f9fba0be4a36bfc706d"
     )
+
+
+def test_v300_upgrade_table():
+    """Pin all 16 released 3.0.0 hash and size pairs in receipt index order."""
+    import hashlib
+    import re
+
+    source = Path(__file__).resolve().parents[1] / "include" / "native_v300.h"
+    entries = re.findall(r'\{"([0-9A-F]{64})",\s*(\d+)u\}', source.read_text())
+    assert len(entries) == 16
+    records = "".join(f"{h} {size}\n" for h, size in entries)
+    # Calculated independently from the preceding build's actual payloads.
+    assert hashlib.sha256(records.encode("ascii")).hexdigest() == (
+        "abc487802c245048423fe455ce6acb15ce1332db2d91b327c21831206e427aad"
+    )
+
+
+@pytest.mark.parametrize("mask", range(8))
+def test_upgrade_from_public_v300(games, mask):
+    """Use the public setup, never the candidate as its own predecessor."""
+    import test_compiled_installer as compiled
+
+    if not os.getenv("MTW_V300_INSTALLER") or not os.getenv("MTW_NATIVE_INSTALLER"):
+        pytest.skip("Requires the published v3.0.0 setup and native candidate")
+    prior = Path(os.environ["MTW_V300_INSTALLER"])
+    assert digest(prior).upper() == "A1443D9A1AFE8180FD494872D5B7C25DC9E6C3DE5B2E7DE2BDE7FDE7845358D0"
+    setup = Path(os.environ["MTW_NATIVE_INSTALLER"])
+    game = games("Released 3.0.0 upgrade")
+    original = compiled.snapshot(game)
+    options = ("fast_moves", "zoom", "economy")
+    choice = {name + "_fix": bool(mask & (1 << i)) for i, name in enumerate(options)}
+    result = compiled.run_installer(game, installer_path=prior, **choice)
+    assert result.returncode == 0, result.stdout
+    old = read_receipt(game)
+    assert old["installer_version"] == registry(game)["DisplayVersion"] == "3.0.0"
+    result = compiled.run_installer(game, installer_path=setup)
+    assert result.returncode == 0, result.stdout
+    current = read_receipt(game)
+    assert current["installer_version"] == registry(game)["DisplayVersion"] == lifecycle.PRODUCT["version"]
+    for name, selected in choice.items():
+        assert old[name + "_enabled"] == current[name + "_enabled"] == selected
+    assert current["installer_sha256"] == digest(setup).upper()
+    assert current["files"]["D3D9.dll"]["installed_sha256"] == digest(game / "D3D9.dll").upper()
+    assert compiled.run_uninstaller(game, registered=True).returncode == 0
+    assert not registry(game) and compiled.snapshot(game) == original
+
+
+@pytest.fixture
+def tyberius():
+    for key in ("MTW_NATIVE_INSTALLER", "MTW_XL30_DIRECTORY", "MTW_TYBERIUS22_DIRECTORY"):
+        if not os.getenv(key):
+            pytest.skip("Requires native setup, English XL and the extracted 2.2 update")
+    xl = Path(os.environ["MTW_XL30_DIRECTORY"])
+    addon = Path(os.environ["MTW_TYBERIUS22_DIRECTORY"])
+    layer = {path: (xl / path).read_bytes() for path in (
+        "Loc/Eng/CHANGES.TXT", "campmap/names/DEFAULT_HEROES.TXT",
+        "Loc/Eng/NAMES.TXT", "Loc/Eng/DEFAULT_REGION_SPECIFIC.TXT")}
+    return Path(os.environ["MTW_NATIVE_INSTALLER"]), layer, (addon / "Loc/Eng/NAMES.TXT").read_bytes()
+
+
+def tyberius_text(raw):
+    return (raw.replace(b'{"Cydwladwr" (Compatriot)}', b'{"Cydwladwr (Compatriot)"}')
+               .replace(b'{"Kilij Arslan}', b'{"Kilij Arslan"}'))
+
+
+@pytest.mark.parametrize("mask", range(8))
+def test_tyberius_choices(games, tyberius, mask):
+    import test_compiled_installer as compiled
+
+    setup, layer, raw = tyberius
+    game = games("Tyberius choices")
+    names = game / "Loc/Eng/NAMES.TXT"
+    for path, data in layer.items():
+        (game / path).write_bytes(data)
+    names.write_bytes(raw)
+    before = compiled.snapshot(game)
+    choices = {option: bool(mask & (1 << i))
+               for i, option in enumerate(("fast_moves_fix", "zoom_fix", "economy_fix"))}
+    result = compiled.run_installer(game, installer_path=setup, **choices)
+    assert result.returncode == 0, result.stdout
+    receipt = read_receipt(game)
+    assert all(receipt[k + "_enabled"] is v for k, v in choices.items())
+    assert names.read_bytes() == tyberius_text(raw) != raw
+    assert compiled.run_uninstaller(game, registered=True).returncode == 0
+    assert compiled.snapshot(game) == before and not registry(game)
+
+
+@pytest.mark.parametrize("route", ["patch-first", "xl-first", "release-first"])
+def test_tyberius_routes(games, tyberius, route):
+    import test_compiled_installer as compiled
+
+    setup, layer, raw = tyberius
+    game = games("Tyberius upgrade")
+    names = game / "Loc/Eng/NAMES.TXT"
+    original = compiled.snapshot(game)
+    if route == "release-first" and not os.getenv("MTW_V300_INSTALLER"):
+        pytest.skip("Requires the original 3.0.0 package")
+    prior = Path(os.environ["MTW_V300_INSTALLER"]) if route == "release-first" else setup
+    if route != "patch-first":
+        for path, data in layer.items():
+            (game / path).write_bytes(data)
+    result = compiled.run_installer(game, installer_path=prior, fast_moves_fix=True,
+                                    economy_fix=True, zoom_fix=False)
+    assert result.returncode == 0, result.stdout
+    if route == "patch-first":
+        for path, data in layer.items():
+            (game / path).write_bytes(data)
+    names.write_bytes(raw)
+    changed = compiled.snapshot(game)
+    if route != "release-first":
+        blocked = compiled.run_uninstaller(game, registered=True, expect_removal=False)
+        # The NSIS launcher returns while the temporary remover is running.
+        assert "result=failure" in blocked.stdout and "child_exit=2" in blocked.stdout
+        assert compiled.snapshot(game) == changed
+    for _ in range(2):
+        result = compiled.run_installer(game, installer_path=setup)
+        assert result.returncode == 0, result.stdout
+        state = read_receipt(game)
+        assert state["fast_moves_fix_enabled"] and state["economy_fix_enabled"]
+        assert not state["zoom_fix_enabled"]
+        assert names.read_bytes() == tyberius_text(raw)
+    assert compiled.run_uninstaller(game, registered=True).returncode == 0
+    assert names.read_bytes() == raw
+    for path, data in layer.items():
+        if game / path != names:
+            assert (game / path).read_bytes() == data
+    assert not registry(game) and not (game / STATE).exists()
+    assert original["Medieval_TW.exe"] == compiled.snapshot(game)["Medieval_TW.exe"]
+
+
+def test_tyberius_partial_and_unknown(games, tyberius, package):
+    setup, layer, raw = tyberius
+    game = games("Mixed names")
+    names = game / "Loc/Eng/NAMES.TXT"
+    for data in (raw, raw[:-1], raw[:50] + bytes([raw[50] ^ 1]) + raw[51:]):
+        names.write_bytes(data)
+        before = lifecycle.tree_snapshot(game)
+        process, report = lifecycle.call(package, game)
+        assert process.returncode == 2 and report["code"] == "unsupported_data", report
+        assert lifecycle.tree_snapshot(game) == before and not registry(game)
+        for path, content in layer.items():
+            (game / path).write_bytes(content)
+
+
+def test_tyberius_interrupted_adoption(games, tyberius, package):
+    _, layer, raw = tyberius
+    game = games("Tyberius interrupted upgrade")
+    (game / ".umtwp-test-fixture").write_text("disposable C compatibility fixture")
+    names = game / "Loc/Eng/NAMES.TXT"
+    for path, data in layer.items():
+        (game / path).write_bytes(data)
+    baseline = relevant(game)
+    lifecycle.require_ok(lifecycle.call(package, game))
+    names.write_bytes(raw)
+    before, entry = relevant(game), registry(game)
+    process, report = lifecycle.call(package, game, fault="throw:after-registry")
+    assert process.returncode == 2 and report["rollback"] == "verified", report
+    assert relevant(game) == before and registry(game) == entry
+    process, _ = lifecycle.call(package, game, fault="crash:after-registry")
+    assert process.returncode == 97
+    for operation in ("Install", "Verify", "Install"):
+        lifecycle.require_ok(lifecycle.call(package, game, operation))
+        assert names.read_bytes() == tyberius_text(raw)
+    lifecycle.require_ok(lifecycle.call(package, game, "Restore"))
+    assert not registry(game) and names.read_bytes() == raw
+    baseline["Loc/Eng/NAMES.TXT"] = digest(names)
+    assert relevant(game) == baseline
+
+
+def test_native_legacy_desktop_refusal(package, games):
+    game = games("Platform check")
+    (game / ".umtwp-test-fixture").write_text("disposable C compatibility fixture")
+    before = lifecycle.tree_snapshot(game)
+    process, report = lifecycle.call(package, game, fault="os:pre-win7")
+    assert process.returncode == 2 and report["code"] == "platform_unsupported"
+    assert lifecycle.tree_snapshot(game) == before and not registry(game)
+    lifecycle.require_ok(lifecycle.call(package, game, "Inspect", "os:pre-win7"))
+    lifecycle.require_ok(lifecycle.call(package, game))
+    lifecycle.require_ok(lifecycle.call(package, game, "Restore", "os:pre-win7"))
+    assert lifecycle.tree_snapshot(game) == before and not registry(game)
